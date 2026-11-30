@@ -17,6 +17,9 @@ namespace RimExodus.Maps
         private readonly List<MapRenderPlan> scratch = new List<MapRenderPlan>();
         private Map host;
         private int frame = -1;
+        /// <summary>The focus map captured when this frame's plans were collected. It remains stable
+        /// even when simulation changes the live CurrentMap before the map update loop finishes.</summary>
+        internal Map FrameHost => frame == Time.frameCount ? host : null;
 #if RIMWORLD_1_7
         private readonly Dictionary<Map, MapOverlayClipper> clippers = new Dictionary<Map, MapOverlayClipper>();
         internal Waylith.Rendering.MeshDrawCommand Clip(in Waylith.Rendering.MeshDrawCommand command, MapRenderPlan plan)
@@ -70,7 +73,11 @@ namespace RimExodus.Maps
                 {
                     provider.Value(host, scratch);
                     foreach (var plan in scratch)
-                        if (plan != null && !plan.Source.Disposed)
+                        // Admission samples stop policy with the plan set. GetView deliberately
+                        // does not re-read that mutable policy; normal MapUpdate gates remain
+                        // authoritative if a map is actually stopped later in this frame.
+                        if (plan != null && !plan.Source.Disposed
+                            && MapRuntime.Current?.StoppedByPolicy(plan.Source) != true)
                             views[plan.Source] = plan;
                 }
                 catch (Exception error)
@@ -97,8 +104,12 @@ namespace RimExodus.Maps
         }
         internal MapRenderPlan GetView(Map map)
         {
-            if (frame != Time.frameCount || host != Find.CurrentMap || map == null || map.Disposed
-                || MapRuntime.Current?.StoppedByPolicy(map) == true) return null;
+            // A render plan is a frame contract. CurrentMap may change in the tick between
+            // BeginFrame and MapUpdate; invalidating the already collected set there leaves
+            // an otherwise loaded map with no draw submission for this frame. Disposal is different:
+            // its drawing resources may already be gone, so it must still invalidate immediately.
+            if (frame != Time.frameCount || host == null || host.Disposed || map == null || map.Disposed)
+                return null;
             return views.TryGetValue(map, out var view) ? view : null;
         }
         internal void Forget(Map map)
@@ -215,7 +226,11 @@ namespace RimExodus.Maps
         {
             if (current != null) throw new InvalidOperationException("Nested native map rendering.");
             Plan = plan;
-            IsNeighbor = plan.Source != Verse.Current.Game.CurrentMap;
+            // The live focus may switch during TickManagerUpdate after BeginFrame. Component draw
+            // ownership must stay relative to the host that produced this plan set, not that later
+            // simulation state.
+            Map frameHost = MapRuntime.Current?.Rendering.FrameHost;
+            IsNeighbor = plan.Source != (frameHost ?? Verse.Current.Game.CurrentMap);
             if (IsNeighbor)
             {
                 lightColor = MatBases.LightOverlay.color;

@@ -48,6 +48,17 @@ internal static class RenderViewCompatChecks
         }
         try
         {
+            // A plan set belongs to the host captured for that Unity frame. The real focus can
+            // change later in Game.UpdatePlay; GetView must not consult the live CurrentMap again.
+            var frameService = new MapRenderService();
+            var frameHost = (Map)RuntimeHelpers.GetUninitializedObject(typeof(Map));
+            AccessTools.Field(typeof(MapRenderService), "host").SetValue(frameService, frameHost);
+            AccessTools.Field(typeof(MapRenderService), "frame").SetValue(frameService, Time.frameCount);
+            var frameViews = (Dictionary<Map, MapRenderPlan>)AccessTools.Field(typeof(MapRenderService), "views").GetValue(frameService)!;
+            frameViews[map] = view;
+            Check(frameService.FrameHost == frameHost, "Render frame retains the host captured with its plans");
+            Check(frameService.GetView(map) == view, "Collected plan survives a later live-focus mismatch in the same frame");
+
             var target = AccessTools.Method(typeof(RenderViewCompatChecks), nameof(ViewQuery));
             var viewHook = AccessTools.Method(typeof(MapRenderScope).GetNestedType("ViewPatch", BindingFlags.NonPublic), "Postfix");
             foreach (bool refFirst in new[] { true, false })

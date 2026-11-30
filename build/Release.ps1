@@ -60,6 +60,7 @@ foreach ($version in @('1.6', '1.7')) {
 }
 Copy-Item -LiteralPath (Join-Path $root 'LoadFolders.xml') -Destination $target
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $target
+Copy-Item -LiteralPath (Join-Path $root 'THIRD_PARTY_NOTICES.md') -Destination $target
 
 foreach ($gameDir in @(
     $(if ($env:RimWorld16Dir) { $env:RimWorld16Dir } else { 'D:\SteamLibrary\steamapps\common\RimWorld_1.6' }),
