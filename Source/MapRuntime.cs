@@ -11,6 +11,7 @@ namespace RimExodus.Maps
         public readonly MapTickRates TickRates = new MapTickRates();
         public readonly MapGenerationCoordinator Generation = new MapGenerationCoordinator();
         public readonly CrossMapCombat Combat = new CrossMapCombat();
+        public readonly MapFrameTransitions FrameTransitions = new MapFrameTransitions();
         public readonly MapRenderService Rendering = new MapRenderService();
         public readonly MapSpatialQueries Spatial = new MapSpatialQueries();
         internal readonly PrefabGenerationEnvironment PrefabEnvironment = new PrefabGenerationEnvironment();

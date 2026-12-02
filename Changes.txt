@@ -1,4 +1,6 @@
 1.0.8
+- 新增：地图帧事务在渲染计划收集前统一执行建图、销图、跨图搬运和焦点切换；原版多地图绘制现在也由 REF 保持本帧宿主与物理相机一致，消费方不再各自维护相机补丁。
+  Added: map frame transactions now run map creation, removal, cross-map transfer, and focus changes before render-plan collection. REF also keeps the current native multi-map frame's host and physical camera consistent, removing consumer-owned camera patches.
 - 开发说明：本次原版多地图绘制的帧一致性修复参考了 MIT 许可的 RimExodus.Borderless；来源、版权与许可全文已加入 `THIRD_PARTY_NOTICES.md`。
   Development note: this frame-consistency fix for native multi-map rendering was developed with reference to the MIT-licensed RimExodus.Borderless; its source, copyright notice, and full license text are now included in `THIRD_PARTY_NOTICES.md`.
 

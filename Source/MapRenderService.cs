@@ -15,11 +15,14 @@ namespace RimExodus.Maps
             new Dictionary<string, Action<Map, List<MapRenderPlan>>>();
         private readonly Dictionary<Map, MapRenderPlan> views = new Dictionary<Map, MapRenderPlan>();
         private readonly List<MapRenderPlan> scratch = new List<MapRenderPlan>();
+        private readonly MapRenderFrameCoordinator frameCoordinator = new MapRenderFrameCoordinator();
         private Map host;
         private int frame = -1;
         /// <summary>The focus map captured when this frame's plans were collected. It remains stable
         /// even when simulation changes the live CurrentMap before the map update loop finishes.</summary>
         internal Map FrameHost => frame == Time.frameCount ? host : null;
+        /// <summary>The physical camera root with sub-cell precision.</summary>
+        public Vector3 CameraPosition => frameCoordinator.CurrentCameraPosition;
 #if RIMWORLD_1_7
         private readonly Dictionary<Map, MapOverlayClipper> clippers = new Dictionary<Map, MapOverlayClipper>();
         internal Waylith.Rendering.MeshDrawCommand Clip(in Waylith.Rendering.MeshDrawCommand command, MapRenderPlan plan)
@@ -61,6 +64,7 @@ namespace RimExodus.Maps
 #endif
             host = Find.CurrentMap;
             frame = Time.frameCount;
+            frameCoordinator.BeginFrame(host);
             if (host == null || !WorldRendererUtility.DrawingMap || LongEventHandler.ShouldWaitForEvent)
             { Clear(); return; }
 #if RIMWORLD_1_7
@@ -87,6 +91,7 @@ namespace RimExodus.Maps
                 }
             }
             scratch.Clear();
+            frameCoordinator.SetPlanAvailability(views.Count != 0);
 #if !RIMWORLD_1_7
             if (views.Count == 0) { ReleaseClear(); return; }
             if (clearCamera != Find.Camera)
@@ -122,6 +127,7 @@ namespace RimExodus.Maps
         public void Clear()
         {
             views.Clear(); scratch.Clear(); host = null; frame = -1;
+            frameCoordinator.Clear();
 #if RIMWORLD_1_7
             foreach (var clipper in clippers.Values) clipper.Dispose();
             clippers.Clear();
@@ -144,13 +150,30 @@ namespace RimExodus.Maps
         [HarmonyPatch(typeof(Game), nameof(Game.UpdatePlay))]
         private static class FramePatch
         {
-            private static void Prefix() => MapRuntime.Current?.Rendering.BeginFrame();
+            [HarmonyPriority(Priority.Last)]
+            private static void Prefix()
+            {
+                MapRuntime.Current?.FrameTransitions.Run();
+                MapRuntime.Current?.Rendering.BeginFrame();
+            }
         }
 
         [HarmonyPatch(typeof(Verse.Current), nameof(Verse.Current.Game), MethodType.Setter)]
         private static class GameChangePatch
         {
-            private static void Prefix() => MapRuntime.Current?.Rendering.Clear();
+            private static void Prefix()
+            {
+                MapRuntime.Current?.FrameTransitions.Clear();
+                MapRuntime.Current?.Rendering.Clear();
+            }
+        }
+
+        [HarmonyPatch(typeof(CameraDriver), nameof(CameraDriver.Update))]
+        private static class CameraUpdatePatch
+        {
+            [HarmonyPriority(Priority.First)]
+            private static void Prefix(CameraDriver __instance)
+                => MapRuntime.Current?.Rendering.frameCoordinator.RestoreBeforeCameraUpdate(__instance);
         }
 
         [HarmonyPatch(typeof(GenView), nameof(GenView.ShouldSpawnMotesAt),
@@ -178,7 +201,9 @@ namespace RimExodus.Maps
             {
                 __state = null;
                 if (!__runOriginal || MapRenderScope.Active) return;
-                var view = MapRuntime.Current?.Rendering.GetView(__instance);
+                MapRenderService rendering = MapRuntime.Current?.Rendering;
+                rendering?.frameCoordinator.AlignForMapUpdate();
+                var view = rendering?.GetView(__instance);
                 if (view != null) __state = new MapRenderScope(view);
             }
             private static void Postfix(bool __runOriginal, MapRenderScope __state)

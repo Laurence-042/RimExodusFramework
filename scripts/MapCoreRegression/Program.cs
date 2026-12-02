@@ -34,6 +34,7 @@ if (args.Length == 2 && args[0] == "archive-smash")
 Checks.Run();
 BindingChecks.Run(game);
 CorePatchInstallationChecks.Run();
+FrameTransitionChecks.Run();
 RenderGateChecks.Run(game);
 DrawCaptureChecks.Run();
 NativeRenderChecks.Run();

@@ -16,7 +16,8 @@ Vehicle Map Framework 的地图面向载具设计，并以叠加在 worldtile �
 | --- | --- |
 | 多地图绘制 | 原版绘制捕获、局部到显示坐标变换、内容过滤与自定义输出；1.6 使用 CommandBuffer，1.7 使用 Waylith 命令和深度分组 |
 | 静态区块绘制 | 按表面层和材质合批静态平面，按脏区重建和释放，已接入 Delta-V 船壳 |
-| 原版多地图绘制入口 | `MapRuntime.Rendering.SetProvider` 接入原有逐图 Update/Draw 回调，保留队列并隔离常规 shader 参数；可见邻图的原版 Fleck/Mote（含爆炸闪光与烟雾）按本地图变换绘制；帧中切换焦点时，已经收集的宿主与 plan 保持到帧末。特殊相机和 GPU 管线仍有边界 |
+| 原版多地图绘制入口 | `MapRuntime.Rendering.SetProvider` 接入原有逐图 Update/Draw 回调，保留队列并隔离常规 shader 参数；可见邻图的原版 Fleck/Mote（含爆炸闪光与烟雾）按本地图变换绘制；帧中只切焦点时，REF 让已经收集的宿主、plan 与物理相机保持到帧末。特殊相机和 GPU 管线仍有边界 |
+| 地图帧事务 | `MapRuntime.FrameTransitions.Queue` 在下一次渲染计划收集前执行完整的建图、销图、跨图搬运或焦点事务；随后由原版地图循环更新最终存活集合。批内重入延至下一帧，换档清空；无排队动作时零行为 |
 | 分区覆盖层裁切 | 17×17 格及以上的平面分区默认参与裁切，并保留覆盖半图的长条规则；更小的分区可用 `OverlayClipSelector` 显式选择。 [接口契约](doc/地图模块.md#原版回调绘制契约) |
 | 无 worldtile 地图 | 口袋图创建、注册和公共 sourceMap 宿主服务 |
 | 区域模板与 prefab | 任意区域选择器，Home Area 是其中一种；逐实例 Scribe、地形、基架、屋顶、原版禁止建屋顶区域、室内温度／真空度和重建回调 |
