@@ -29,6 +29,33 @@ namespace RimExodus.Maps
             && MapGenerator.mapBeingGenerated == null && MapRuntime.Current?.Generation.IsBusy != true
             && !LongEventHandler.AnyEventNowOrWaiting;
 
+        private static Stream OpenPayload(string data) =>
+            new GZipStream(new MemoryStream(Convert.FromBase64String(data)), CompressionMode.Decompress);
+
+        private static string EncodePayload(Action<Stream> write)
+        {
+            using var output = new MemoryStream();
+            using (var gzip = new GZipStream(output, CompressionLevel.Optimal, true)) write(gzip);
+            return Convert.ToBase64String(output.ToArray());
+        }
+
+        public static XmlDocument ReadPayload(string data)
+        {
+            using var input = OpenPayload(data);
+            var document = new XmlDocument { PreserveWhitespace = true, XmlResolver = null };
+            document.Load(input);
+            if (document.DocumentElement?["map"]?["things"] == null)
+                throw new InvalidDataException("Missing archived map things.");
+            return document;
+        }
+
+        public static string UpdatePayload(string data, Action<XmlDocument> update)
+        {
+            var document = ReadPayload(data);
+            update(document);
+            return EncodePayload(document.Save);
+        }
+
         public static bool TryCapture(Map map, out string data)
         {
             data = null;
@@ -57,10 +84,7 @@ namespace RimExodus.Maps
                 if (mapNode?["mapInfo"] == null || mapNode["things"] == null)
                     throw new InvalidDataException("Serialized map core nodes are missing.");
                 ValidateSavedThingIds(document, requiredIds);
-                using var output = new MemoryStream();
-                using (var gzip = new GZipStream(output, CompressionLevel.Optimal, true))
-                    gzip.Write(xml, 0, xml.Length);
-                data = Convert.ToBase64String(output.ToArray());
+                data = EncodePayload(output => output.Write(xml, 0, xml.Length));
                 return true;
             }
             catch (Exception ex)
@@ -168,8 +192,7 @@ namespace RimExodus.Maps
             using var metadata = new ArchiveMetadataScope();
             try
             {
-                byte[] compressed = Convert.FromBase64String(data);
-                using (var input = new GZipStream(new MemoryStream(compressed), CompressionMode.Decompress))
+                using (var input = OpenPayload(data))
                 using (var output = File.Create(path)) input.CopyTo(output);
                 var document = new XmlDocument();
                 document.Load(path);
