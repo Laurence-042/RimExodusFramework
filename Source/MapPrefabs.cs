@@ -19,6 +19,8 @@ namespace RimExodus.Maps
         public bool OmitSpace;
         public MapParent Parent;
         public Action<Map, IntVec3> FoundationsPlaced;
+        // Per-clone notification for top-level and deep-loaded Things, before placement.
+        public Action<int, Thing> ThingReidentified;
         public Action<Thing, MapPrefabThingEntry, IntVec3, Rot4> BeforeSpawn;
         public Func<Thing, Map, IntVec3, Rot4, Thing> PlaceThing;
         public Action<Map, List<Thing>, IntVec3, Rot4> Completed;
@@ -174,7 +176,8 @@ namespace RimExodus.Maps
             try
             {
                 loaded = MapPrefabThingState.Instantiate(placements.Select(placement => placement.entry).ToList(),
-                    doc.name, options.Faction, options.Clone, options.PreserveFactions, doc.SkipMissingFilterDefs, changes);
+                    doc.name, options.Faction, options.Clone, options.PreserveFactions, doc.SkipMissingFilterDefs, changes,
+                    options.ThingReidentified);
             }
             catch (Exception error) { result.Errors.Add(error.ToString()); return result; }
             // Use native area state before any SpawnSetup can queue automatic roofing.

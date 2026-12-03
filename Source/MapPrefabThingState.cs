@@ -71,7 +71,8 @@ namespace RimExodus.Maps
             => Instantiate(entries, label, faction, clone, preserveFactions, false, null);
 
         internal static List<Thing> Instantiate(IReadOnlyList<MapPrefabThingEntry> entries, string label, Faction faction,
-            bool clone, bool preserveFactions, bool skipMissingFilters, List<PrefabImportChange> changes)
+            bool clone, bool preserveFactions, bool skipMissingFilters, List<PrefabImportChange> changes,
+            Action<int, Thing> thingReidentified = null)
         {
             using var operation = new ScribeOperation(loading: true);
             var result = new List<Thing>();
@@ -115,7 +116,7 @@ namespace RimExodus.Maps
                         MapArchive.RegisterExternalReferences(null, ids);
                     }
                     Scribe.loader.FinalizeLoading();
-                    if (clone) Reidentify(loaded, faction, preserveFactions);
+                    if (clone) Reidentify(loaded, faction, preserveFactions, thingReidentified);
                     result = bundle.things ?? new List<Thing>();
                     if (result.Count != entries.Count || result.Any(t => t == null))
                         throw new InvalidDataException("Scribe returned an incomplete prefab.");
@@ -194,15 +195,18 @@ namespace RimExodus.Maps
             return target;
         }
 
-        private static void Reidentify(IReadOnlyList<IExposable> loaded, Faction faction, bool preserveFactions)
+        private static void Reidentify(IReadOnlyList<IExposable> loaded, Faction faction, bool preserveFactions,
+            Action<int, Thing> thingReidentified)
         {
             foreach (Thing item in loaded.OfType<Thing>())
             {
                 item.questTags = null;
                 if (!preserveFactions && item.def.CanHaveFaction) item.SetFactionDirect(faction);
                 if (!item.def.HasThingIDNumber) continue;
+                int sourceId = item.thingIDNumber;
                 item.thingIDNumber = -1;
                 ThingIDMaker.GiveIDTo(item);
+                thingReidentified?.Invoke(sourceId, item);
             }
             // Verb load IDs contain their owner's Thing ID. Keep the resolved Verb instances/state,
             // but derive their identities again using the same API as vanilla VerbTracker.InitVerbs.
