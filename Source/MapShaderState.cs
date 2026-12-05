@@ -171,6 +171,8 @@ namespace RimExodus.Maps
                 command = MapRuntime.Current.Rendering.Clip(command, plan);
                 if (command.Mesh == null) return false;
                 command = Freeze(command, plan.Transform.Matrix);
+                if (plan.BackgroundOrder > 0)
+                    command = WaylithMapLayers.OrderNative(command, plan.BackgroundOrder);
                 return true;
             }
         }
@@ -236,8 +238,8 @@ namespace RimExodus.Maps
                 new[] { typeof(Mesh), typeof(Matrix4x4), typeof(Material), typeof(int), typeof(Camera), typeof(int),
                     typeof(MaterialPropertyBlock), typeof(UnityEngine.Rendering.ShadowCastingMode), typeof(bool), typeof(Transform),
                     typeof(UnityEngine.Rendering.LightProbeUsage), typeof(LightProbeProxyVolume) });
-            private static bool Prefix(ref Mesh __0, ref Matrix4x4 __1, ref Material __2, int __3, ref int __5,
-                MaterialPropertyBlock __6)
+            private static bool Prefix(ref Mesh __0, ref Matrix4x4 __1, ref Material __2, int __3, Camera __4,
+                ref int __5, MaterialPropertyBlock __6, UnityEngine.Rendering.ShadowCastingMode __7)
             {
                 var plan = MapRenderScope.Current;
                 if (plan == null || __2 == null) return true;
@@ -246,7 +248,13 @@ namespace RimExodus.Maps
                 if (!MapRuntime.Current.Rendering.UnityClipper.Clip(ref __0, __1, ref __5, plan, selection)) return false;
                 __1 = plan.Transform.Matrix * __1;
                 __2 = FreezeMaterial(__2);
-                return true;
+                if (plan.BackgroundOrder <= 0 || MapDrawCapture.Active) return true;
+                var buffers = MapRuntime.Current.Rendering.OrderedBuffers;
+                if (!buffers.DrawsOnMapCamera(__4, __3, __7)) return true;
+                int group = MapDrawBackend.ObjectGroup(plan.BackgroundOrder, 0);
+                Vector3 centre = __2.renderQueue > 2500 ? __1.MultiplyPoint3x4(__0.bounds.center) : default;
+                buffers.Get(group, __2.renderQueue, centre).DrawMesh(__0, __1, __2, __5, -1, __6);
+                return false;
             }
         }
         [HarmonyPatch]
@@ -256,15 +264,30 @@ namespace RimExodus.Maps
                 new[] { typeof(Mesh), typeof(int), typeof(Material), typeof(Matrix4x4[]), typeof(int),
                     typeof(MaterialPropertyBlock), typeof(UnityEngine.Rendering.ShadowCastingMode), typeof(bool), typeof(int),
                     typeof(Camera), typeof(UnityEngine.Rendering.LightProbeUsage), typeof(LightProbeProxyVolume) });
-            private static void Prefix(ref Material __2, ref Matrix4x4[] __3, int __4)
+            private static bool Prefix(Mesh __0, int __1, ref Material __2, ref Matrix4x4[] __3, int __4, MaterialPropertyBlock __5,
+                UnityEngine.Rendering.ShadowCastingMode __6, int __8, Camera __9)
             {
                 var plan = MapRenderScope.Current;
-                if (plan == null || __2 == null || __3 == null || __4 < 0 || __4 > __3.Length) return;
+                if (plan == null || __2 == null || __3 == null || __4 < 0 || __4 > __3.Length) return true;
                 // Never mutate the caller's persistent instance matrices.
                 var transformed = new Matrix4x4[__4];
                 for (int i = 0; i < __4; i++) transformed[i] = plan.Transform.Matrix * __3[i];
                 __3 = transformed;
                 __2 = FreezeMaterial(__2);
+                if (plan.BackgroundOrder <= 0) return true;
+                var buffers = MapRuntime.Current.Rendering.OrderedBuffers;
+                if (!buffers.DrawsOnMapCamera(__9, __8, __6)) return true;
+                Vector3 centre = default;
+                if (__2.renderQueue > 2500 && __4 > 0)
+                {
+                    Vector3 localCentre = __0.bounds.center;
+                    var bounds = new Bounds(transformed[0].MultiplyPoint3x4(localCentre), Vector3.zero);
+                    for (int i = 1; i < __4; i++) bounds.Encapsulate(transformed[i].MultiplyPoint3x4(localCentre));
+                    centre = bounds.center;
+                }
+                int group = MapDrawBackend.ObjectGroup(plan.BackgroundOrder, 0);
+                buffers.Get(group, __2.renderQueue, centre).DrawMeshInstanced(__0, __1, __2, -1, transformed, __4, __5);
+                return false;
             }
         }
 #endif

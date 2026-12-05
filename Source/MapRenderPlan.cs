@@ -10,6 +10,8 @@ namespace RimExodus.Maps
 {
     public sealed class MapRenderOptions
     {
+        /// <summary>Positive back-to-front object rank for a native background view. Zero uses engine ordering.</summary>
+        public int BackgroundOrder;
         public bool DynamicThings = true;
         public bool Effects = true;
         public bool Overlays;
@@ -37,6 +39,7 @@ namespace RimExodus.Maps
         public readonly MapTransform Transform;
         public readonly CellRect LocalView;
         private readonly MapRenderOptions options;
+        public readonly int BackgroundOrder;
         internal IReadOnlyList<Vector2> OverlayFootprint => options.OverlayFootprint;
         internal Func<MapDrawCommand, bool?> OverlayClipSelector => options.OverlayClipSelector;
         [ThreadStatic] private static MapRenderPlan drawing;
@@ -47,6 +50,7 @@ namespace RimExodus.Maps
             Transform = new MapTransform(transform);
             LocalView = Transform.LocalView(displayView).ClipInsideMap(source);
             this.options = options ?? new MapRenderOptions();
+            BackgroundOrder = this.options.BackgroundOrder;
         }
         public bool TryPick(Vector3 point, out IntVec3 cell)
         {

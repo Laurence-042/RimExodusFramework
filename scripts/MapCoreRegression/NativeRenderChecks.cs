@@ -43,6 +43,10 @@ internal static class NativeRenderChecks
         map.info = new Verse.MapInfo { Size = new Verse.IntVec3(20, 1, 20) };
         var options = new MapRenderOptions { OverlayFootprint = footprint };
         var plan = new MapRenderPlan(map, Matrix4x4.identity, new Verse.CellRect(0, 0, 20, 20), options);
+        options.BackgroundOrder = 2;
+        var secondPlan = new MapRenderPlan(map, Matrix4x4.identity, new Verse.CellRect(0, 0, 20, 20), options);
+        options.BackgroundOrder = 1;
+        Check(plan.BackgroundOrder == 0 && secondPlan.BackgroundOrder == 2, "Each frame plan freezes its opt-in rank");
         var cpu = new CpuMeshData();
         cpu.SetVertexLayout(new VertexLayout(new[] {
             new VertexAttribute(VertexAttributeSemantic.Position, VertexAttributeFormat.Float32, 3, 0, 0),
@@ -207,6 +211,48 @@ internal static class NativeRenderChecks
             System.Numerics.Matrix4x4.Identity, 0, 0, ranged), transform).Instancing!;
         Check(ReferenceEquals(frozenRanges.Ranges, ranges) && frozenRanges.StorageBindings.Length == bindings.Length,
             "Direct instance ranges and bindings survive display transformation");
+        var main = new MeshDrawCommand(null, material, sourceRange, frozen.Matrix, 2, 0, frozenInstances.Instancing, 4300, 7);
+        var second = WaylithMapLayers.OrderNative(main, 2);
+        var first = WaylithMapLayers.OrderNative(main, 1);
+        Check(WaylithMapLayers.OrderNative(main, 0).Layer == 7
+            && WaylithMapLayers.OrderNative(instancedCommand, 2).Layer == 9, "Default plans and auxiliary passes keep their route");
+        Check(first.Layer != second.Layer && first.PassId == main.PassId && first.Matrix == main.Matrix
+            && first.RenderQueueOverride == 4300 && first.SubmeshIndex == 2
+            && first.Instancing == main.Instancing && first.PropertyRange.Equals(main.PropertyRange),
+            "Ranking retains native geometry, material queue, instance bindings and frozen properties");
+        int extras = WaylithMapLayers.Encode(MapDrawBackend.ObjectGroup(1, 1), false) | WaylithMapLayers.OrderedSurface;
+        Check(WaylithMapLayers.BackgroundQueue(first.Layer, 2000) < WaylithMapLayers.BackgroundQueue(first.Layer, 4300)
+            && WaylithMapLayers.BackgroundQueue(first.Layer, 4300) < WaylithMapLayers.BackgroundQueue(extras, 1)
+            && WaylithMapLayers.BackgroundQueue(extras, 1) < WaylithMapLayers.BackgroundQueue(second.Layer, 0)
+            && WaylithMapLayers.BackgroundQueue(second.Layer, 8191) < 0, "Object ranks enclose native queues and extras before the host");
+        // Use the actual final-item postfix: queue slice membership and sort-key comparisons are independent in MapMain.
+        var orderItem = HarmonyLib.AccessTools.Method(typeof(WaylithMapLayers).GetNestedType("OrderingPatch",
+            System.Reflection.BindingFlags.NonPublic), "Postfix");
+        FinalDrawItem Item(int layer, int queue, int submission)
+        {
+            var item = (FinalDrawItem)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(FinalDrawItem));
+            HarmonyLib.AccessTools.Field(typeof(FinalDrawItem), "<Layer>k__BackingField").SetValue(item, layer);
+            HarmonyLib.AccessTools.Field(typeof(FinalDrawItem), "<RenderQueue>k__BackingField").SetValue(item, queue);
+            var key = DrawSortKey.Make(queue, queue > 2500, 0, 1, submission);
+            HarmonyLib.AccessTools.Field(typeof(FinalDrawItem), "<SortKey>k__BackingField").SetValue(item, key);
+            orderItem.Invoke(null, new object[] { item, submission });
+            return item;
+        }
+        var expected = new[] { Item(first.Layer, 2000, 5), Item(first.Layer, 4300, 4), Item(extras, 1, 3),
+            Item(second.Layer, 2000, 2), Item(0, 2000, 1), Item(WaylithMapLayers.Encode(1, true), 8190, 0) };
+        Check(expected.Reverse().OrderBy(i => i.SortKey).SequenceEqual(expected)
+            && expected[1].RenderQueue < expected[3].RenderQueue && expected[4].RenderQueue == 2000,
+            "Final opaque/transparent/extra/host/foreground draws sort as complete objects even in reversed registration order");
+        var grab = (SceneGrabPoint)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(SceneGrabPoint));
+        typeof(SceneGrabPoint).GetProperty("Queue")!.SetValue(grab, 3000);
+        List<SceneGrabPoint> grabs = new() { grab };
+        WaylithMapLayers.CollectOrderedGrab(second.Layer, grab, ref grabs);
+        WaylithMapLayers.CollectOrderedGrab(first.Layer, grab, ref grabs);
+        WaylithMapLayers.CollectOrderedGrab(second.Layer, grab, ref grabs);
+        Check(grabs.Count == 3 && grabs[2].Queue < grabs[1].Queue && grabs[1].Queue < grab.Queue
+            && grabs[2].Queue == WaylithMapLayers.BackgroundQueue(first.Layer, 3000)
+            && WaylithMapLayers.GrabSource(grabs[1]) == grab && WaylithMapLayers.GrabSource(grab) == grab,
+            "Each map schedules its own grab at the material boundary and writes the shader's original target");
         material.SetFloat(materialId, 100);
         Check(values[materialId].FloatValue == 23, "Later shared material writes do not change submitted neighbor values");
         MeshDrawSubmission.ClearFrameSubmissions();

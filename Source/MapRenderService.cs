@@ -20,7 +20,7 @@ namespace RimExodus.Maps
         private int frame = -1;
         /// <summary>The focus map captured when this frame's plans were collected. It remains stable
         /// even when simulation changes the live CurrentMap before the map update loop finishes.</summary>
-        internal Map FrameHost => frame == Time.frameCount ? host : null;
+        public Map FrameHost => frame == Time.frameCount ? host : null;
         /// <summary>The physical camera root with sub-cell precision.</summary>
         public Vector3 CameraPosition => frameCoordinator.CurrentCameraPosition;
 #if RIMWORLD_1_7
@@ -33,6 +33,7 @@ namespace RimExodus.Maps
         }
 #endif
 #if !RIMWORLD_1_7
+        internal readonly OrderedMapBuffers OrderedBuffers = new OrderedMapBuffers();
         private Camera clearCamera;
         internal readonly MapOverlayClipper UnityClipper = new MapOverlayClipper();
         private CommandBuffer clearBuffer;
@@ -44,6 +45,7 @@ namespace RimExodus.Maps
             var copy = materials[materialCursor++];
             copy.shader = source.shader;
             copy.CopyPropertiesFromMaterial(source);
+            copy.enableInstancing = source.enableInstancing;
             return copy;
         }
 #endif
@@ -93,6 +95,7 @@ namespace RimExodus.Maps
             scratch.Clear();
             frameCoordinator.SetPlanAvailability(views.Count != 0);
 #if !RIMWORLD_1_7
+            OrderedBuffers.BeginFrame(views.Count == 0 ? null : Find.Camera);
             if (views.Count == 0) { ReleaseClear(); return; }
             if (clearCamera != Find.Camera)
             {
@@ -134,6 +137,7 @@ namespace RimExodus.Maps
 #endif
 #if !RIMWORLD_1_7
             ReleaseClear();
+            OrderedBuffers.Dispose();
             UnityClipper.Dispose();
             foreach (var material in materials) UnityEngine.Object.Destroy(material);
             materials.Clear(); materialCursor = 0;
