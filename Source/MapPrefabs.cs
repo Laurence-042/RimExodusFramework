@@ -86,6 +86,7 @@ namespace RimExodus.Maps
                 if (roof != null) doc.roofs.Add(new PrefabRoofEntry { pos = local, def = roof });
                 if (map.areaManager?.NoRoof?[cell] == true) doc.noRoof.Add(local);
             }
+            doc.areas = PrefabAreaData.Capture(doc, map);
             MapPrefabEnvironment.Capture(doc, map, cells);
             return doc;
         }
@@ -173,21 +174,27 @@ namespace RimExodus.Maps
             }
             if (!result.Success) return result;
             List<Thing> loaded;
+            MapPrefabAreas areas;
             try
             {
+                areas = MapPrefabAreas.Prepare(doc, map, root, rotation, options, changes);
                 loaded = MapPrefabThingState.Instantiate(placements.Select(placement => placement.entry).ToList(),
                     doc.name, options.Faction, options.Clone, options.PreserveFactions, doc.SkipMissingFilterDefs, changes,
                     options.ThingReidentified);
             }
             catch (Exception error) { result.Errors.Add(error.ToString()); return result; }
+            using var areaScope = areas?.Begin();
             // Use native area state before any SpawnSetup can queue automatic roofing.
             // Existing roofs remain physical content; NoRoof schedules native removal.
-            foreach (IntVec3 local in doc.noRoof)
+            if (areas == null)
             {
-                IntVec3 cell = root + PrefabUtility.GetAdjustedLocalPosition(local, rotation);
-                if (options.ProtectCell?.Invoke(map, cell) == true) continue;
-                map.areaManager.BuildRoof[cell] = false;
-                map.areaManager.NoRoof[cell] = true;
+                foreach (IntVec3 local in doc.noRoof)
+                {
+                    IntVec3 cell = root + PrefabUtility.GetAdjustedLocalPosition(local, rotation);
+                    if (options.ProtectCell?.Invoke(map, cell) == true) continue;
+                    map.areaManager.BuildRoof[cell] = false;
+                    map.areaManager.NoRoof[cell] = true;
+                }
             }
             IntVec3 first = IntVec3.Invalid;
             foreach (PrefabFoundationEntry entry in doc.foundations)
@@ -240,13 +247,15 @@ namespace RimExodus.Maps
             {
                 try
                 {
+                    areas?.Apply();
                     MapPrefabEnvironment.Apply(doc, map, root, rotation, options.ProtectCell);
                     if (doc.environment.Count > 0 && MapGenerator.mapBeingGenerated == map)
                         MapRuntime.Current?.PrefabEnvironment.Track(map);
                 }
-                catch (Exception error) { result.Errors.Add($"Environment restoration failed: {error}"); }
+                catch (Exception error) { result.Errors.Add($"Prefab area or environment restoration failed: {error}"); }
             }
             if (result.Success) options.Completed?.Invoke(map, result.Things, root, rotation);
+            if (result.Success) areas?.Finish();
             return result;
         }
 

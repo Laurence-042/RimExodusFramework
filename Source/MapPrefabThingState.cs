@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Globalization;
 using System.Linq;
 using System.Xml;
 using RimWorld;
@@ -46,7 +47,7 @@ namespace RimExodus.Maps
             if (thing is Building_Storage storage && storage.GetStoreSettings() != null)
             {
                 // 共享储存组属于旧地图；保留建筑当时实际生效的筛选和优先级。
-                string settingsXml = Scribe.saver.DebugOutputFor(storage.GetStoreSettings());
+                string settingsXml = SettingsXml(storage.GetStoreSettings());
                 var settingsDocument = new XmlDocument();
                 settingsDocument.LoadXml(settingsXml);
                 XmlElement settings = document.DocumentElement["settings"];
@@ -162,9 +163,51 @@ namespace RimExodus.Maps
             material.InnerText = stuff.defName;
         }
 
+        internal static string CaptureSettings(StorageSettings settings)
+        {
+            using var operation = new ScribeOperation();
+            return SettingsXml(settings);
+        }
+
+        private static string SettingsXml(StorageSettings settings)
+        {
+            // FloatRange writes in the current culture; its native reader expects invariant numbers.
+            var previous = CultureInfo.CurrentCulture;
+            try { CultureInfo.CurrentCulture = CultureInfo.InvariantCulture; return Scribe.saver.DebugOutputFor(settings); }
+            finally { CultureInfo.CurrentCulture = previous; }
+        }
+
+        internal static StorageSettings LoadSettings(XmlElement state, bool skip, IntVec3 pos, List<PrefabImportChange> changes)
+        {
+            using var operation = new ScribeOperation(loading: true);
+            var document = new XmlDocument();
+            var root = document.CreateElement("root");
+            document.AppendChild(root);
+            var settings = document.CreateElement("settings");
+            root.AppendChild(settings);
+            settings.InnerXml = state.InnerXml;
+            if (settings["filter"] == null) throw new InvalidDataException("Stockpile has no filter at " + pos);
+            var missing = new List<PrefabImportChange>();
+            RemoveMissingFilters(root, pos, missing);
+            if (!skip && missing.Count > 0) throw new InvalidDataException("Missing stockpile filter Def at " + pos + ": " + missing[0].original);
+            changes.AddRange(missing);
+            string path = Path.GetTempFileName();
+            try
+            {
+                document.Save(path);
+                Scribe.loader.InitLoading(path);
+                StorageSettings value = null;
+                Scribe_Deep.Look(ref value, "settings");
+                Scribe.loader.FinalizeLoading();
+                if (value?.filter == null) throw new InvalidDataException("Invalid stockpile settings at " + pos);
+                return value;
+            }
+            finally { File.Delete(path); }
+        }
+
         private static void RemoveMissingFilters(XmlElement state, IntVec3 pos, List<PrefabImportChange> changes)
         {
-            foreach (XmlElement filter in state.SelectNodes(".//*[allowedDefs and disallowedSpecialFilters]"))
+            foreach (XmlElement filter in state.SelectNodes(".//*[allowedDefs or disallowedSpecialFilters]"))
             {
                 RemoveMissingFilterDefs<ThingDef>(filter["allowedDefs"], pos, changes);
                 RemoveMissingFilterDefs<SpecialThingFilterDef>(filter["disallowedSpecialFilters"], pos, changes);
@@ -173,6 +216,7 @@ namespace RimExodus.Maps
 
         private static void RemoveMissingFilterDefs<T>(XmlElement list, IntVec3 pos, List<PrefabImportChange> changes) where T : Def, new()
         {
+            if (list == null) return;
             foreach (XmlElement item in list.ChildNodes.OfType<XmlElement>().ToList())
             {
                 if (item.Name != "li") continue;

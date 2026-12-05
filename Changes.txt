@@ -1,3 +1,7 @@
+未发布 / Unreleased
+- 区域 prefab 现在保留居住区、独立存储区及其筛选和优先级、建顶／拆顶／忽略指令和除污区。实例化时会保留选区内刻意留空的格子。
+  Region prefabs now preserve home and pollution-clearing areas, individual stockpiles with their filters and priorities, and build, remove, or ignore roof orders. Cells left unmarked stay unmarked during placement.
+
 1.0.8
 - 新增：地图帧事务在渲染计划收集前统一执行建图、销图、跨图搬运和焦点切换；原版多地图绘制现在也由 REF 保持本帧宿主与物理相机一致，消费方不再各自维护相机补丁。
   Added: map frame transactions now run map creation, removal, cross-map transfer, and focus changes before render-plan collection. REF also keeps the current native multi-map frame's host and physical camera consistent, removing consumer-owned camera patches.

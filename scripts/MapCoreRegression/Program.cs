@@ -45,7 +45,7 @@ ArchiveReferenceChecks.Run();
 ArchiveCompressionChecks.Run();
 ArchiveContextChecks.Run();
 ArchiveCleanupChecks.Run();
-PrefabEnvironmentChecks.Run();
+PrefabAreaChecks.Run();
 
 static class Checks
 {

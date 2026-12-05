@@ -128,7 +128,7 @@ static class PrefabEnvironmentChecks
         }
     }
 
-    internal static void Run()
+    internal static void Run(Action<Map, Harmony> checkAreas)
     {
         int count = 0;
         void Check(bool value, string label) { count++; if (!value) throw new Exception(label); }
@@ -193,6 +193,9 @@ static class PrefabEnvironmentChecks
             var a = RoomAt(-12.5f, 0.25f, C(4,4), C(5,4));
             var b = RoomAt(31.25f, 0.75f, C(4,6));
             var outside = RoomAt(-100, 1, C(6,6)); Set(outside, "cachedOpenRoofCount", 1);
+            var runtime = new MapRuntime(game);
+            Set(game, "components", new List<GameComponent> { runtime });
+            PrefabAreaChecks.Initialize(map);
             var doc = MapPrefabs.Capture(map, new CellSelection(new[] { C(4,4), C(5,4), C(4,6), C(6,6) }), "environment");
             Check(doc.environment.Count == 2 && doc.environment.Sum(e => e.cells.Count) == 3, "capture only indoor selected cells");
             Check(doc.sourceOrigin == C(4,4) && doc.environment[0].cells[0] == IntVec3.Zero, "capture local origin");
@@ -274,8 +277,6 @@ static class PrefabEnvironmentChecks
             Near(a.Temperature, 24, "repeated full rebuild uses latest live state");
             generation.Forget(map);
             Check(generation.CaptureBeforeRebuild(map) == null, "generation completion/deletion releases pending map");
-            var runtime = new MapRuntime(game);
-            Set(game, "components", new List<GameComponent> { runtime });
             MapGenerator.mapBeingGenerated = map;
             Check(MapPrefabs.Rebuild(doc, map, C(20,20), Rot4.North, new PrefabPlacement()).Success,
                 "production prefab succeeds during generation");
@@ -301,12 +302,7 @@ static class PrefabEnvironmentChecks
             var invalid = doc.environment[0].vacuum; doc.environment[0].vacuum = float.PositiveInfinity;
             Check(!MapPrefabs.Rebuild(doc, map, C(20,20), Rot4.North, new PrefabPlacement()).Success, "programmatic invalid document rejected");
             doc.environment[0].vacuum = invalid;
-            map.areaManager = new AreaManager(map);
-            foreach (Area area in new Area[] { Raw<Area_NoRoof>(), Raw<Area_BuildRoof>() })
-            {
-                area.areaManager = map.areaManager; Set(area, "innerGrid", new BoolGrid(map));
-                map.areaManager.AllAreas.Add(area);
-            }
+            checkAreas(map, harmony);
             var roofDoc = new MapPrefabDocument { size = new IntVec2(5, 5), noRoof = new List<IntVec3> { C(1,2) } };
             roofDoc = MapPrefabDocument.FromXml(roofDoc.ToXml());
             Check(roofDoc.noRoof.SequenceEqual(new[] { C(1,2) }), "no-roof XML roundtrip");

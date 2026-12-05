@@ -46,6 +46,7 @@ namespace RimExodus.Maps
         public List<PrefabTerrainData> terrain = new List<PrefabTerrainData>();
         public List<PrefabFoundationEntry> foundations = new List<PrefabFoundationEntry>();
         public List<PrefabRoofEntry> roofs = new List<PrefabRoofEntry>();
+        public PrefabAreaData areas;
         public List<IntVec3> noRoof = new List<IntVec3>();
         public List<PrefabEnvironmentEntry> environment = new List<PrefabEnvironmentEntry>();
         internal string ImportSource => importSource ?? name;
@@ -183,6 +184,7 @@ namespace RimExodus.Maps
                 doc.environment = DirectXmlToObject.ObjectFromXml<List<PrefabEnvironmentEntry>>(root["environment"], doPostLoad: false);
             if (root["noRoof"] != null)
                 doc.noRoof = DirectXmlToObject.ObjectFromXml<List<IntVec3>>(root["noRoof"], doPostLoad: false);
+            doc.areas = PrefabAreaData.Read(root["areas"]);
             doc.ValidateNoRoof();
             MapPrefabEnvironment.Validate(doc);
             foreach (XmlNode child in statesNode.ChildNodes)
@@ -456,6 +458,7 @@ namespace RimExodus.Maps
                     foreach (IntVec3 cell in noRoof) writer.WriteElementString("li", cell.ToString());
                     writer.WriteEndElement();
                 }
+                areas?.Write(writer);
                 writer.WriteStartElement("environment");
                 foreach (PrefabEnvironmentEntry entry in environment)
                 {
@@ -475,6 +478,7 @@ namespace RimExodus.Maps
 
         internal void ValidateNoRoof()
         {
+            areas?.Validate(this);
             if (noRoof == null) throw new InvalidDataException("Missing prefab no-roof area list.");
             var seen = new HashSet<IntVec3>();
             var selected = mask.Count == 0 ? null : new HashSet<IntVec3>(mask);

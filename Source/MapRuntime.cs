@@ -14,6 +14,7 @@ namespace RimExodus.Maps
         public readonly MapFrameTransitions FrameTransitions = new MapFrameTransitions();
         public readonly MapRenderService Rendering = new MapRenderService();
         public readonly MapSpatialQueries Spatial = new MapSpatialQueries();
+        internal readonly PrefabAreaPlacementScope Areas = new PrefabAreaPlacementScope();
         internal readonly PrefabGenerationEnvironment PrefabEnvironment = new PrefabGenerationEnvironment();
         private readonly Dictionary<Map, string> owners = new Dictionary<Map, string>();
         private readonly Dictionary<Map, int> generations = new Dictionary<Map, int>();
@@ -53,6 +54,7 @@ namespace RimExodus.Maps
             Combat.Forget(map);
             Rendering.Forget(map);
             PrefabEnvironment.Forget(map);
+            Areas.Forget(map);
         }
     }
 
