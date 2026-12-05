@@ -1,6 +1,13 @@
 未发布 / Unreleased
+- 
+
+1.0.9
 - 区域 prefab 现在保留居住区、独立存储区及其筛选和优先级、建顶／拆顶／忽略指令和除污区。实例化时会保留选区内刻意留空的格子。
   Region prefabs now preserve home and pollution-clearing areas, individual stockpiles with their filters and priorities, and build, remove, or ignore roof orders. Cells left unmarked stay unmarked during placement.
+- 新增：克隆区域 prefab 时，可通过 PrefabPlacement.ThingReidentified 取得源 Thing ID 和对应的新实例，包括嵌套对象，便于重建模板内的引用。
+  Added: when cloning a region prefab, PrefabPlacement.ThingReidentified reports each source Thing ID and its new instance, including nested Things, so callers can rebuild references within the clone.
+- 补充说明：自 1.0.8 起，可用 MapArchive.ReadPayload 直接读取整图归档 XML，用 MapArchive.UpdatePayload 修改并返回新的归档数据。
+  Documentation: since 1.0.8, MapArchive.ReadPayload reads archived map XML directly, and MapArchive.UpdatePayload applies edits and returns the updated archive.
 
 1.0.8
 - 新增：地图帧事务在渲染计划收集前统一执行建图、销图、跨图搬运和焦点切换；原版多地图绘制现在也由 REF 保持本帧宿主与物理相机一致，消费方不再各自维护相机补丁。
