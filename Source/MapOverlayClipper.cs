@@ -21,13 +21,21 @@ namespace RimExodus.Maps
         private readonly Dictionary<(NativeMesh, int, System.Numerics.Matrix4x4, bool), Entry> entries = new();
         private readonly List<(NativeMesh, int, System.Numerics.Matrix4x4, bool)> stale = new();
         private IReadOnlyList<Vector2> footprint;
+
+        private static bool IsSnow(in MeshDrawCommand command)
+            => new MapDrawCommand(command).UsesMaterial(Verse.MatBases.Snow);
+
         internal MeshDrawCommand Clip(in MeshDrawCommand command, MapRenderPlan plan)
         {
             if (plan.OverlayFootprint == null || plan.OverlayFootprint.Count < 3 || command.Mesh == null || command.Instancing != null)
                 return command;
+            var isSnow = IsSnow(command);
             var selection = plan.OverlayClipSelector?.Invoke(new MapDrawCommand(command));
             if (selection == false) return command;
-            bool explicitClip = selection == true;
+            // Snow is a semi-transparent planar overlay. Its section mesh spans 21 cells (17 + 2 margin)
+            // and used to be rejected by the automatic "small section" rule, so both maps painted the
+            // seam band. Force the shared footprint clip; the clip cache keeps it cheap.
+            bool explicitClip = selection == true || isSnow;
             var bounds = command.Mesh.Bounds;
             if (bounds.IsEmpty) return command;
             // Keep automatic small sections and moving things out of the cache and vertex reads.
