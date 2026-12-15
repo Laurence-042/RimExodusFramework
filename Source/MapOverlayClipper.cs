@@ -17,9 +17,12 @@ namespace RimExodus.Maps
             internal NativeMesh Mesh;
             internal int Used;
             internal bool Changed;
+            internal System.Numerics.Matrix4x4 RenderMatrix;
         }
         private readonly Dictionary<(NativeMesh, int, System.Numerics.Matrix4x4, bool), Entry> entries = new();
         private readonly List<(NativeMesh, int, System.Numerics.Matrix4x4, bool)> stale = new();
+        private readonly Dictionary<(NativeMesh, int, System.Numerics.Matrix4x4, int), Entry> maskedEntries = new();
+        private readonly List<(NativeMesh, int, System.Numerics.Matrix4x4, int)> maskedStale = new();
         private IReadOnlyList<Vector2> footprint;
 
         private static bool IsSnow(in MeshDrawCommand command)
@@ -27,6 +30,26 @@ namespace RimExodus.Maps
 
         internal MeshDrawCommand Clip(in MeshDrawCommand command, MapRenderPlan plan)
         {
+            // Per-cell ownership mask for snow: the draw-order top map keeps its snow where it has
+            // snow-holding real terrain; lower maps drop theirs there. This replaces the geometric
+            // footprint clip for snow, which cannot follow the discrete seam band / void boundary.
+            var cellFilter = plan.OverlayCellFilter;
+            if (cellFilter != null && command.Mesh != null && command.Instancing == null && IsSnow(command))
+            {
+                if (plan.OverlayClipSelector?.Invoke(new MapDrawCommand(command)) == false) return command;
+                var maskKey = (command.Mesh, command.SubmeshIndex, command.Matrix, plan.OverlayCellFilterVersion);
+                if (!maskedEntries.TryGetValue(maskKey, out var masked) || masked.Version != command.Mesh.Version)
+                {
+                    masked?.Mesh?.Dispose();
+                    masked = new Entry { Version = command.Mesh.Version };
+                    masked.Mesh = BuildCellMasked(command, plan, cellFilter, out masked.Changed, out masked.RenderMatrix);
+                    maskedEntries[maskKey] = masked;
+                }
+                masked.Used = Time.frameCount;
+                if (!masked.Changed) return command;
+                return new MeshDrawCommand(masked.Mesh, command.Material, command.PropertyRange,
+                    masked.RenderMatrix, 0, command.PassId, command.Instancing, command.RenderQueueOverride, command.Layer, command.Storage);
+            }
             if (plan.OverlayFootprint == null || plan.OverlayFootprint.Count < 3 || command.Mesh == null || command.Instancing != null)
                 return command;
             var isSnow = IsSnow(command);
@@ -63,17 +86,112 @@ namespace RimExodus.Maps
             return new MeshDrawCommand(entry.Mesh, command.Material, command.PropertyRange,
                 command.Matrix, 0, command.PassId, command.Instancing, command.RenderQueueOverride, command.Layer, command.Storage);
         }
+        /// <summary>
+        /// Build a copy of the source mesh with triangles dropped by the per-cell keep test.
+        /// The mask is evaluated in display space at each triangle centroid, so a quad whose cell is
+        /// owned by a higher map is removed exactly along cell edges (the snow mesh is cell-aligned).
+        /// The snow shader derives its texture UV from the object-space XZ, so for a neighbor the plan
+        /// translation is baked into the vertex positions and cancelled by the returned matrix: the
+        /// shader then samples the same display-space texture phase as the host (seamless snow pattern).
+        /// </summary>
+        private NativeMesh BuildCellMasked(in MeshDrawCommand command, MapRenderPlan plan,
+            Func<Vector3, bool> filter, out bool changed, out System.Numerics.Matrix4x4 renderMatrix)
+        {
+            changed = false;
+            renderMatrix = command.Matrix;
+            var source = command.Mesh.CpuStorage;
+            if (!command.Mesh.IsReadable || command.SubmeshIndex < 0 || command.SubmeshIndex >= source.SubMeshes.Length
+                || !source.Layout.TryGetAttribute(VertexAttributeSemantic.Position, out var position)
+                || position.Format != VertexAttributeFormat.Float32 || position.Dimension != 3) return null;
+            var sub = source.SubMeshes[command.SubmeshIndex];
+            if (sub.Topology != Waylith.Graphics.Meshes.MeshTopology.Triangles || sub.IndexCount == 0) return null;
+            foreach (var attr in source.Layout.Attributes)
+                if (attr.Format != VertexAttributeFormat.Float32 && attr.Format != VertexAttributeFormat.UNorm8) return null;
+            var positions = MeshArrays.GetPositions(source);
+            // Only bake the plan translation when the plan matrix is a pure translation and the
+            // command matrix is identity (the section-mesh case). Otherwise keep the original matrix.
+            var planMatrix = plan.Transform.Matrix;
+            var commandMatrix = new MapDrawCommand(command).Matrix;
+            var bake = Mathf.Abs(planMatrix.m00 - 1f) < 1e-4f && Mathf.Abs(planMatrix.m11 - 1f) < 1e-4f
+                && Mathf.Abs(planMatrix.m22 - 1f) < 1e-4f && Mathf.Abs(planMatrix.m33 - 1f) < 1e-4f
+                && Mathf.Abs(planMatrix.m01) < 1e-4f && Mathf.Abs(planMatrix.m02) < 1e-4f
+                && Mathf.Abs(planMatrix.m10) < 1e-4f && Mathf.Abs(planMatrix.m12) < 1e-4f
+                && Mathf.Abs(planMatrix.m20) < 1e-4f && Mathf.Abs(planMatrix.m21) < 1e-4f
+                && Mathf.Abs(commandMatrix.m00 - 1f) < 1e-4f && Mathf.Abs(commandMatrix.m11 - 1f) < 1e-4f
+                && Mathf.Abs(commandMatrix.m22 - 1f) < 1e-4f && Mathf.Abs(commandMatrix.m33 - 1f) < 1e-4f
+                && Mathf.Abs(commandMatrix.m03) < 1e-4f && Mathf.Abs(commandMatrix.m13) < 1e-4f
+                && Mathf.Abs(commandMatrix.m23) < 1e-4f;
+            var offset = bake ? new Vector3(planMatrix.m03, 0f, planMatrix.m23) : Vector3.zero;
+            int Index(int at) => source.IndexFormat == MeshIndexFormat.UInt16
+                ? MemoryMarshal.Read<ushort>(source.GetIndexBuffer().AsSpan().Slice(at * 2)) + sub.BaseVertex
+                : (int)MemoryMarshal.Read<uint>(source.GetIndexBuffer().AsSpan().Slice(at * 4)) + sub.BaseVertex;
+            Vector3 Display(int at)
+            {
+                var p = positions[at];
+                return new Vector3(p.X + offset.x, p.Y, p.Z + offset.z);
+            }
+            var kept = new List<int>(sub.IndexCount);
+            for (int i = sub.IndexStart; i + 2 < sub.IndexStart + sub.IndexCount; i += 3)
+            {
+                int a = Index(i), b = Index(i + 1), c = Index(i + 2);
+                var center = (Display(a) + Display(b) + Display(c)) / 3f;
+                if (!filter(center)) continue;
+                kept.Add(a); kept.Add(b); kept.Add(c);
+            }
+            // A neighbor with nothing dropped still needs the display-space bake so the snow
+            // shader (object-space XZ UV) samples the same texture phase as the host.
+            if (kept.Count == sub.IndexCount && !bake) return null;
+            changed = true;
+            if (kept.Count == 0) return null;
+            if (bake) renderMatrix = Matrix4x4.ToNumerics(Matrix4x4.Translate(-offset));
+            var output = new CpuMeshData();
+            output.SetVertexLayout(source.Layout, source.VertexCount);
+            foreach (var attr in source.Layout.Attributes)
+            {
+                var src = source.GetVertexStream(attr.Stream).AsSpan();
+                var dst = output.GetVertexStream(attr.Stream).AsSpan();
+                if (src.Length <= dst.Length) src.CopyTo(dst);
+            }
+            if (bake && offset != Vector3.zero)
+            {
+                var stride = source.Layout.GetStreamStride(position.Stream);
+                var dst = output.GetVertexStream(position.Stream).AsSpan();
+                for (int v = 0; v < source.VertexCount; v++)
+                {
+                    var p = positions[v];
+                    int at = v * stride + position.OffsetBytes;
+                    float x = p.X + offset.x, y = p.Y, z = p.Z + offset.z;
+                    MemoryMarshal.Write(dst.Slice(at), in x);
+                    MemoryMarshal.Write(dst.Slice(at + 4), in y);
+                    MemoryMarshal.Write(dst.Slice(at + 8), in z);
+                }
+            }
+            output.SetIndexBufferParams(kept.Count, MeshIndexFormat.UInt32);
+            var outputIndices = MemoryMarshal.Cast<byte, uint>(output.GetIndexBuffer().AsSpan());
+            for (int i = 0; i < kept.Count; i++) outputIndices[i] = (uint)kept[i];
+            output.SetSubMeshCount(1);
+            output.SetSubMesh(0, new SubMesh(0, kept.Count));
+            MeshArrays.RecalculateBounds(output);
+            return new NativeMesh(output) { DebugName = "REF cell-masked overlay" };
+        }
+
         internal void Prune()
         {
             stale.Clear();
             foreach (var item in entries) if (Time.frameCount - item.Value.Used > 120) stale.Add(item.Key);
             foreach (var key in stale) { entries[key].Mesh?.Dispose(); entries.Remove(key); }
             stale.Clear();
+            maskedStale.Clear();
+            foreach (var item in maskedEntries) if (Time.frameCount - item.Value.Used > 120) maskedStale.Add(item.Key);
+            foreach (var key in maskedStale) { maskedEntries[key].Mesh?.Dispose(); maskedEntries.Remove(key); }
+            maskedStale.Clear();
         }
         public void Dispose()
         {
             foreach (var entry in entries.Values) entry.Mesh?.Dispose();
             entries.Clear(); footprint = null;
+            foreach (var entry in maskedEntries.Values) entry.Mesh?.Dispose();
+            maskedEntries.Clear();
         }
         private NativeMesh Build(in MeshDrawCommand command, MapRenderPlan plan, bool explicitClip, out bool changed)
         {
