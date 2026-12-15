@@ -2,6 +2,9 @@
 - 接入说明：地图最上排和最右列的光照分区可能不足 17 格。RimExodus 现通过已有的 OverlayClipSelector 显式裁切这些分区，修复邻图边缘的半透明色带。此修复随 RimExodus 更新生效。
   Integration note: Lighting sections along the top and right edges of a map can be smaller than 17 cells. RimExodus now uses the existing OverlayClipSelector to clip these sections and prevent translucent bands along neighboring maps. The fix ships with RimExodus.
 
+- 在 RimWorld 1.7 的原版回调邻图绘制路径下，相邻地图的雪层默认对齐到同一显示坐标相位；雪层材质、提交队列、1.6 路径与模拟数据不变。需要在排查时临时关闭可在系统临时目录新建空文件 `rex-no-snow-phase-bake`（删除恢复），新建空文件 `rex-snow-phase-log` 才输出诊断日志；默认不写日志。
+  Under RimWorld 1.7's native callback neighbor rendering, snow layers from neighboring maps now align to one display-space texture phase by default; snow materials, render submission order, the 1.6 path, and simulation data are unchanged. For temporary troubleshooting, disable it by creating an empty `rex-no-snow-phase-bake` file in the system temp folder (remove it to restore), and enable diagnostics by creating `rex-snow-phase-log`; no log is written by default.
+
 1.1.0
 - RimWorld 1.6 和 1.7 均支持通过 MapRenderOptions.BackgroundOrder 指定邻图的绘制顺序。原版地图内容和同一对象的自绘效果按该顺序一起绘制，地图重叠时聚焦地图保持在前，透明区域仍能看到后方内容。
   On RimWorld 1.6 and 1.7, mods can use MapRenderOptions.BackgroundOrder to set the draw order of neighboring maps. Native map content and each object's custom effects follow that order together. The focused map stays in front, and its transparent areas reveal the maps behind it.

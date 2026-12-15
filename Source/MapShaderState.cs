@@ -170,7 +170,9 @@ namespace RimExodus.Maps
                 if (plan == null) return true;
                 command = MapRuntime.Current.Rendering.Clip(command, plan);
                 if (command.Mesh == null) return false;
+                MapOverlayClipper.LogBeforeFreezeIfSnow(command, plan);
                 command = Freeze(command, plan.Transform.Matrix);
+                MapOverlayClipper.LogFreezeIfSnow(command, plan);
                 if (plan.BackgroundOrder > 0)
                     command = WaylithMapLayers.OrderNative(command, plan.BackgroundOrder);
                 return true;
