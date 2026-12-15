@@ -12,6 +12,21 @@ using NativeMesh = Waylith.Graphics.Meshes.Mesh;
 
 namespace RimExodus.Maps
 {
+    /// <summary>
+    /// Optional consumer hook for a host-independent snow texture phase. When <see cref="OffsetProvider"/>
+    /// is set, the snow phase bake uses per-map world-anchor offsets instead of the plan's host-relative
+    /// display offset, and the focused map's snow is baked too (not only neighboring maps). The provider
+    /// returns the XZ translation to bake into that map's snow vertices so the Snow shader's object-space
+    /// UV becomes a fixed world coordinate; the returned command matrix cancels it so world display
+    /// positions are unchanged. Returning Vector3.zero leaves that map unbaked (its local XZ already is
+    /// the world coordinate, e.g. the world-origin map). Null provider preserves the legacy host-relative
+    /// phase bake. The provider is cached per map by each clipper and must be stable for a session.
+    /// </summary>
+    public static class SnowPhaseAnchor
+    {
+        public static Func<Verse.Map, Vector3> OffsetProvider;
+    }
+
     internal sealed class MapOverlayClipper : IDisposable
     {
         private sealed class Entry
@@ -30,6 +45,8 @@ namespace RimExodus.Maps
         private readonly List<(NativeMesh, int, System.Numerics.Matrix4x4, int)> maskedStale = new();
         private readonly List<(int used, (NativeMesh, int, System.Numerics.Matrix4x4, bool, bool, Vector3) key)> eviction = new();
         private readonly List<(int used, (NativeMesh, int, System.Numerics.Matrix4x4, int) key)> maskedEviction = new();
+        private readonly Dictionary<Verse.Map, Vector3> snowPhaseOffsets = new Dictionary<Verse.Map, Vector3>();
+        private Func<Verse.Map, Vector3> snowPhaseProvider;
         private IReadOnlyList<Vector2> footprint;
         // Focus switches alternate a map between focused (identity plan, no bake) and neighbor
         // (display-translated plan, snow phase baked) roles. The same role/offset variant is reused
@@ -229,7 +246,7 @@ namespace RimExodus.Maps
                 && Mathf.Abs(m.m30) < eps && Mathf.Abs(m.m31) < eps && Mathf.Abs(m.m32) < eps;
         }
 
-        private static bool ShouldBakeSnow(in MeshDrawCommand command, MapRenderPlan plan, bool isSnow, out Vector3 offset)
+        private bool ShouldBakeSnow(in MeshDrawCommand command, MapRenderPlan plan, bool isSnow, out Vector3 offset)
         {
             offset = Vector3.zero;
             if (!snowPhaseBake || !isSnow) return false;
@@ -237,8 +254,38 @@ namespace RimExodus.Maps
             if (!IsPureXZTranslation(planM)) return false;
             var commandM = new MapDrawCommand(command).Matrix;
             if (!IsIdentityMatrix(commandM)) return false;
+            var provider = SnowPhaseAnchor.OffsetProvider;
+            if (provider != null)
+            {
+                offset = GetSnowPhaseOffset(provider, plan.Source);
+                return offset.sqrMagnitude > 1e-8f;
+            }
             offset = new Vector3(planM.m03, 0f, planM.m23);
             return offset.sqrMagnitude > 1e-8f;
+        }
+
+        private Vector3 GetSnowPhaseOffset(Func<Verse.Map, Vector3> provider, Verse.Map map)
+        {
+            if (!ReferenceEquals(provider, snowPhaseProvider))
+            {
+                snowPhaseProvider = provider;
+                snowPhaseOffsets.Clear();
+            }
+            if (map == null) return Vector3.zero;
+            if (snowPhaseOffsets.TryGetValue(map, out var offset)) return offset;
+            try
+            {
+                offset = provider(map);
+                if (float.IsNaN(offset.x) || float.IsNaN(offset.z)
+                    || float.IsInfinity(offset.x) || float.IsInfinity(offset.z))
+                    offset = Vector3.zero;
+            }
+            catch
+            {
+                offset = Vector3.zero;
+            }
+            snowPhaseOffsets[map] = offset;
+            return offset;
         }
 
         private static string Fmt(float v) => v.ToString("0.###", CultureInfo.InvariantCulture);
@@ -537,9 +584,12 @@ namespace RimExodus.Maps
         public void Dispose()
         {
             foreach (var entry in entries.Values) entry.Mesh?.Dispose();
-            entries.Clear(); footprint = null;
+            entries.Clear();
             foreach (var entry in maskedEntries.Values) entry.Mesh?.Dispose();
             maskedEntries.Clear();
+            snowPhaseOffsets.Clear();
+            snowPhaseProvider = null;
+            footprint = null;
         }
         private NativeMesh Build(in MeshDrawCommand command, MapRenderPlan plan, bool explicitClip, bool bake,
             Vector3 bakeOffset, out bool changed, out System.Numerics.Matrix4x4 renderMatrix, out byte mode)
