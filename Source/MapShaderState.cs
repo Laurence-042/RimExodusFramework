@@ -183,9 +183,12 @@ namespace RimExodus.Maps
                 if (plan == null) return true;
                 command = MapRuntime.Current.Rendering.Clip(command, plan);
                 if (command.Mesh == null) return false;
-                MapOverlayClipper.LogBeforeFreezeIfSnow(command, plan);
+                // Clip() just refreshed the %TEMP% diagnostic gates; read the cached state once
+                // per command and skip both logging helpers entirely unless rex-snow-phase-log is on.
+                var logSnowPhase = MapOverlayClipper.SnowPhaseDiagActive;
+                if (logSnowPhase) MapOverlayClipper.LogBeforeFreezeIfSnow(command, plan);
                 command = Freeze(command, plan.Transform.Matrix);
-                MapOverlayClipper.LogFreezeIfSnow(command, plan);
+                if (logSnowPhase) MapOverlayClipper.LogFreezeIfSnow(command, plan);
                 if (plan.BackgroundOrder > 0)
                     command = WaylithMapLayers.OrderNative(command, plan.BackgroundOrder);
                 return true;

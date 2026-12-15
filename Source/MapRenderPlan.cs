@@ -24,13 +24,6 @@ namespace RimExodus.Maps
         /// <summary>For native submissions with an overlay footprint: true also clips small planar meshes,
         /// false skips clipping, and null keeps the automatic large-overlay rule.</summary>
         public Func<MapDrawCommand, bool?> OverlayClipSelector;
-        /// <summary>Optional per-cell keep test for native planar overlays (display-space position).
-        /// When set, planar overlay triangles are kept/dropped per cell instead of clipped by the footprint.
-        /// The caller must keep the delegate stable and bump <see cref="OverlayCellFilterVersion"/> when its
-        /// answer changes, so cached masked meshes can be reused.</summary>
-        public Func<Vector3, bool> OverlayCellFilter;
-        /// <summary>Monotonic version for <see cref="OverlayCellFilter"/>; changing it invalidates cached masked meshes.</summary>
-        public int OverlayCellFilterVersion;
     }
 
     /// <summary>Freezes the map, display transform and view used for both drawing and picking.</summary>
@@ -49,8 +42,6 @@ namespace RimExodus.Maps
         public readonly int BackgroundOrder;
         internal IReadOnlyList<Vector2> OverlayFootprint => options.OverlayFootprint;
         internal Func<MapDrawCommand, bool?> OverlayClipSelector => options.OverlayClipSelector;
-        internal Func<Vector3, bool> OverlayCellFilter => options.OverlayCellFilter;
-        internal int OverlayCellFilterVersion => options.OverlayCellFilterVersion;
         [ThreadStatic] private static MapRenderPlan drawing;
 
         public MapRenderPlan(Map source, Matrix4x4 transform, CellRect displayView, MapRenderOptions options = null)
