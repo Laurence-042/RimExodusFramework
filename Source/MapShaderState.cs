@@ -21,6 +21,7 @@ namespace RimExodus.Maps
         private static readonly FieldInfo Version = AccessTools.Field(Globals, "version");
         private static readonly FieldInfo Registration = AccessTools.Field(Globals, "registrationVersion");
         private static readonly int InstanceTransforms = ShaderPropertyId.GetOrCreate("_InstanceTransforms");
+        [ThreadStatic] private static Dictionary<int, DrawProperty> freezeValues;
         private readonly Dictionary<int, float> floats;
         private readonly Dictionary<int, System.Numerics.Vector4> vectors;
         private readonly Dictionary<int, System.Numerics.Matrix4x4> matrices;
@@ -117,7 +118,19 @@ namespace RimExodus.Maps
         internal static MeshDrawCommand Freeze(in MeshDrawCommand command, Matrix4x4 transform)
         {
             if (command.Material == null) return command;
-            var values = new Dictionary<int, DrawProperty>();
+            // Reuse the per-thread scratch map: every submitted command (including each snow
+            // section) used to allocate a fresh dictionary. Clear/insert order matches the old
+            // implementation, so property ordering and the resulting draw command are identical.
+            var values = freezeValues;
+            if (values == null)
+            {
+                values = new Dictionary<int, DrawProperty>();
+                freezeValues = values;
+            }
+            else
+            {
+                values.Clear();
+            }
             var layout = command.Material.Shader.MaterialLayout;
             foreach (var slot in layout.UniformSlots)
             {
