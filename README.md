@@ -33,6 +33,8 @@ Vehicle Map Framework 的地图面向载具设计，并以叠加在 worldtile �
 
 1.7 雪层相位对齐默认开启（仅消费方原生回调绘制路径调用 `MapOverlayClipper` 时生效，不依赖消费方设置）：在系统临时目录（`%TEMP%`）放置空文件 `rex-no-snow-phase-bake` 可临时关闭（删除恢复）；放置 `rex-snow-phase-log` 开启诊断日志 `rex-snow-phase.log`（默认不写任何日志、不创建文件；旧 opt-in 文件 `rex-snow-phase-bake` 已废弃并被忽略）。只处理 `MatBases.Snow` 的平面分区；既有 `OverlayCellFilter` 逐格遮罩 dev 路径（`rex-snow-cell-mask`）沿用其基线烘焙、不受此 opt-out 控制；不改变雪层材质、队列、模拟/存档；1.6 不启用。旧 `SeamSnowOwnerFill` 的 link/origin 坐标统一由消费方在 1.7 原生邻图渲染开启且未 opt-out 时处理。门控/日志文件最多每 120 帧（约 2 秒）重读一次，运行时切换暂停态也生效。
 
+裁切缓存生命周期与等价优化（1.7）：`MapOverlayClipper` 按网格版本、submesh、局部矩阵与选择模式区分缓存；消费方给出新轮廓列表时先比较内容（顶点数与顺序一致且逐点平方距离 ≤1e-6，约 ≤1e-3 格），内容相同则复用旧轮廓与已有缓存，真正变化才释放。空闲 600 帧不用即释放；每个源图 clipper 最多保留 2048 条，超限时只淘汰超过 180 帧未使用的空闲项，活跃项与近 3 秒使用项不会因上限被驱逐。跨越边界的平面分区裁剪中，完全位于凸轮廓内/外的三角形使用与 `MapOverlayGeometry.Clip` 相同半平面判据的快路径（输出顶点顺序与权重不变），其余三角形仍调用原裁剪；属性插值循环只做不改变输出字节的优化（源/目标偏移均含 `attr.OffsetBytes`）。
+
 Delta-V 已切换为唯一 REF 后端，保留船壳选择、宇宙运动、飞船身份、标记展开与战斗策略。RimExodus 已接入可选 REF 后端，默认保留 legacy，开关重启生效；REF 模式的生成、渲染、降频、区域恢复及原版/CE 战斗接线仍需游戏内验收。
 
 ## 安装与依赖

@@ -28,7 +28,23 @@ namespace RimExodus.Maps
         private readonly List<(NativeMesh, int, System.Numerics.Matrix4x4, bool, bool, Vector3)> stale = new();
         private readonly Dictionary<(NativeMesh, int, System.Numerics.Matrix4x4, int), Entry> maskedEntries = new();
         private readonly List<(NativeMesh, int, System.Numerics.Matrix4x4, int)> maskedStale = new();
+        private readonly List<(int used, (NativeMesh, int, System.Numerics.Matrix4x4, bool, bool, Vector3) key)> eviction = new();
+        private readonly List<(int used, (NativeMesh, int, System.Numerics.Matrix4x4, int) key)> maskedEviction = new();
         private IReadOnlyList<Vector2> footprint;
+        // Focus switches alternate a map between focused (identity plan, no bake) and neighbor
+        // (display-translated plan, snow phase baked) roles. The same role/offset variant is reused
+        // only after a full round trip (two host changes, ~220-246 frames in a focus-switch repro), so
+        // the old 120-frame idle limit discarded every alternate-role cache entry just before reuse.
+        // Keep idle entries for 10 s at 60 FPS. A busy map can legitimately hold hundreds of active
+        // entries (every visible 17x17 section of every clipped layer, typically ~360 per role),
+        // so the size cap is only a high-water mark for idle entries: it never evicts entries used
+        // in the last 3 s (protects the active frame + the alternating role), and eviction only
+        // drops caches (a later miss rebuilds the identical mesh, visual equivalence).
+        // Memory口径: a full baked snow section mesh is 2601 vertices / 6936 indices (~70 KB
+        // buffer data, plus the GPU copy); typical focused-role entries hold no mesh at all.
+        private const int EntryRetentionFrames = 600;
+        private const int IdleEvictFrames = 180;
+        private const int MaxEntriesPerClipper = 2048;
 
         // Gate 2 production defaults (1.7 only; 1.6 does not compile this file):
         //   phase bake is ON by default. A dev opt-out file %TEMP%\\rex-no-snow-phase-bake disables
@@ -152,6 +168,54 @@ namespace RimExodus.Maps
                 && Mathf.Abs(m.m12) < eps && Mathf.Abs(m.m13) < eps && Mathf.Abs(m.m20) < eps
                 && Mathf.Abs(m.m21) < eps && Mathf.Abs(m.m30) < eps && Mathf.Abs(m.m31) < eps
                 && Mathf.Abs(m.m32) < eps;
+        }
+
+        /// <summary>
+        /// Content equality for an immutable footprint polygon. Consumers may hand back a fresh list
+        /// object whose vertices are geometrically identical after the host/focus changes (RE
+        /// ViewInfo slots are re-based per host, so the reference changes even when the polygon is
+        /// host-independent). Use the consumer's own SamePoints tolerance (squared distance 1e-6 =
+        /// at most 1e-3 cell), which absorbs float rounding from host-frame translations and is far
+        /// below one screen pixel; any real geometry change still disposes the cache.
+        /// </summary>
+        private static bool SameFootprint(IReadOnlyList<Vector2> a, IReadOnlyList<Vector2> b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a == null || b == null || a.Count != b.Count) return false;
+            for (var i = 0; i < a.Count; i++)
+            {
+                if ((a[i] - b[i]).sqrMagnitude > 1e-6f) return false;
+            }
+            return true;
+        }
+
+        /// <summary>Same winding sign as MapOverlayGeometry.Clip, hoisted out of the per-triangle clip loop.</summary>
+        private static float FootprintWindingSign(IReadOnlyList<Vector2> polygon)
+        {
+            float area = 0f;
+            for (var i = 0; i < polygon.Count; i++)
+            {
+                var p = polygon[i];
+                var q = polygon[(i + 1) % polygon.Count];
+                area += p.x * q.y - q.x * p.y;
+            }
+            return area >= 0f ? 1f : -1f;
+        }
+
+        private static int IndexAt(ReadOnlySpan<byte> data, bool index16, int at, int baseVertex)
+            => index16
+                ? MemoryMarshal.Read<ushort>(data.Slice(at * 2)) + baseVertex
+                : (int)MemoryMarshal.Read<uint>(data.Slice(at * 4)) + baseVertex;
+
+        private static Vector3 ReadPoint(ReadOnlySpan<byte> positionData, int at, int stride, int offset,
+            bool identity, Matrix4x4 matrix)
+        {
+            var pos = positionData.Slice(at * stride + offset);
+            var point = new Vector3(
+                MemoryMarshal.Read<float>(pos),
+                MemoryMarshal.Read<float>(pos.Slice(4)),
+                MemoryMarshal.Read<float>(pos.Slice(8)));
+            return identity ? point : matrix.MultiplyPoint3x4(point);
         }
 
         private static bool IsIdentityMatrix(Matrix4x4 m)
@@ -279,7 +343,33 @@ namespace RimExodus.Maps
                 if (!MapOverlayGeometry.HasLargeSpan(Vector3.zero, span, plan.Source.Size.x, plan.Source.Size.z))
                     return command;
             }
-            if (!ReferenceEquals(footprint, plan.OverlayFootprint)) { Dispose(); footprint = plan.OverlayFootprint; }
+            if (!ReferenceEquals(footprint, plan.OverlayFootprint))
+            {
+                if (!SameFootprint(footprint, plan.OverlayFootprint))
+                {
+                    if (snowPhaseDiag)
+                    {
+                        var oldN = footprint != null ? footprint.Count : -1;
+                        var newN = plan.OverlayFootprint != null ? plan.OverlayFootprint.Count : -1;
+                        var maxDelta = -1f;
+                        if (footprint != null && plan.OverlayFootprint != null && oldN == newN)
+                        {
+                            for (var d = 0; d < oldN; d++)
+                            {
+                                var delta = (footprint[d] - plan.OverlayFootprint[d]).magnitude;
+                                if (delta > maxDelta) maxDelta = delta;
+                            }
+                        }
+                        DiagEvent("[footchange] frame=" + Time.frameCount + " focus=" + UserFocus
+                            + " src=" + plan.Source.uniqueID + " oldN=" + oldN + " newN=" + newN
+                            + " maxDelta=" + maxDelta.ToString("0.######", CultureInfo.InvariantCulture));
+                    }
+                    Dispose();
+                }
+                // Update the reference even when the content matched so the next frame takes the
+                // ReferenceEquals fast path; the identical polygon keeps all cached meshes valid.
+                footprint = plan.OverlayFootprint;
+            }
             var key = (command.Mesh, command.SubmeshIndex, command.Matrix, explicitClip, bake, bakeOffset);
             if (!entries.TryGetValue(key, out var entry) || entry.Version != command.Mesh.Version)
             {
@@ -398,14 +488,51 @@ namespace RimExodus.Maps
 
         internal void Prune()
         {
+            var frame = Time.frameCount;
             stale.Clear();
-            foreach (var item in entries) if (Time.frameCount - item.Value.Used > 120) stale.Add(item.Key);
+            foreach (var item in entries) if (frame - item.Value.Used > EntryRetentionFrames) stale.Add(item.Key);
             foreach (var key in stale) { entries[key].Mesh?.Dispose(); entries.Remove(key); }
             stale.Clear();
+            if (entries.Count > MaxEntriesPerClipper)
+            {
+                eviction.Clear();
+                foreach (var item in entries)
+                    if (frame - item.Value.Used > IdleEvictFrames) eviction.Add((item.Value.Used, item.Key));
+                if (eviction.Count > 0)
+                {
+                    eviction.Sort((x, y) => x.used.CompareTo(y.used));
+                    var remove = Math.Min(entries.Count - MaxEntriesPerClipper, eviction.Count);
+                    for (var i = 0; i < remove; i++)
+                    {
+                        var key = eviction[i].key;
+                        entries[key].Mesh?.Dispose();
+                        entries.Remove(key);
+                    }
+                }
+                eviction.Clear();
+            }
             maskedStale.Clear();
-            foreach (var item in maskedEntries) if (Time.frameCount - item.Value.Used > 120) maskedStale.Add(item.Key);
+            foreach (var item in maskedEntries) if (frame - item.Value.Used > EntryRetentionFrames) maskedStale.Add(item.Key);
             foreach (var key in maskedStale) { maskedEntries[key].Mesh?.Dispose(); maskedEntries.Remove(key); }
             maskedStale.Clear();
+            if (maskedEntries.Count > MaxEntriesPerClipper)
+            {
+                maskedEviction.Clear();
+                foreach (var item in maskedEntries)
+                    if (frame - item.Value.Used > IdleEvictFrames) maskedEviction.Add((item.Value.Used, item.Key));
+                if (maskedEviction.Count > 0)
+                {
+                    maskedEviction.Sort((x, y) => x.used.CompareTo(y.used));
+                    var remove = Math.Min(maskedEntries.Count - MaxEntriesPerClipper, maskedEviction.Count);
+                    for (var i = 0; i < remove; i++)
+                    {
+                        var key = maskedEviction[i].key;
+                        maskedEntries[key].Mesh?.Dispose();
+                        maskedEntries.Remove(key);
+                    }
+                }
+                maskedEviction.Clear();
+            }
         }
         public void Dispose()
         {
@@ -429,73 +556,185 @@ namespace RimExodus.Maps
             // Keep unknown packed/integer channels intact by declining to alter such meshes.
             foreach (var attr in source.Layout.Attributes)
                 if (attr.Format != VertexAttributeFormat.Float32 && attr.Format != VertexAttributeFormat.UNorm8) return null;
-            var positions = MeshArrays.GetPositions(source);
             var matrix = new MapDrawCommand(command).Matrix;
-            int Index(int at) => source.IndexFormat == MeshIndexFormat.UInt16
-                ? MemoryMarshal.Read<ushort>(source.GetIndexBuffer().AsSpan().Slice(at * 2)) + sub.BaseVertex
-                : (int)MemoryMarshal.Read<uint>(source.GetIndexBuffer().AsSpan().Slice(at * 4)) + sub.BaseVertex;
-            Vector3 Point(int at) { var p = positions[at]; return matrix.MultiplyPoint3x4(new Vector3(p.X, p.Y, p.Z)); }
-            Vector3 min = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue), max = -min;
-            for (int i = sub.IndexStart; i < sub.IndexStart + sub.IndexCount; i++)
-            {
-                var point = Point(Index(i));
-                min = Vector3.Min(min, point); max = Vector3.Max(max, point);
-            }
-            if (!MapOverlayGeometry.IsClipCandidate(min, max, plan.Source.Size.x, plan.Source.Size.z, explicitClip)) return null;
+            var pointIsIdentity = matrix.m00 == 1f && matrix.m11 == 1f && matrix.m22 == 1f && matrix.m33 == 1f
+                && matrix.m01 == 0f && matrix.m02 == 0f && matrix.m03 == 0f
+                && matrix.m10 == 0f && matrix.m12 == 0f && matrix.m13 == 0f
+                && matrix.m20 == 0f && matrix.m21 == 0f && matrix.m23 == 0f
+                && matrix.m30 == 0f && matrix.m31 == 0f && matrix.m32 == 0f;
             var footprint_ = footprint;
-            if (MapOverlayGeometry.TryClassifyBounds(min, max, footprint_, out bool inside))
+            var bounds = command.Mesh.Bounds;
+            var decidedInsideBake = false;
+            // Conservative bounds pre-pass (identical result, avoids scanning every vertex in the common
+            // fully-inside/fully-outside case). A convex footprint containing the transformed mesh bounds
+            // contains all submesh vertices; fully inside + !bake is the same "keep original" result as the
+            // exact pass. Outside drop is only taken when the explicit candidate test is already guaranteed
+            // (snow: explicitClip + planar bounds); all other cases still fall through to the exact scan.
+            if (!bounds.IsEmpty && footprint_ != null && footprint_.Count >= 3)
             {
-                if (!inside)
+                Vector3 bmin, bmax;
+                if (pointIsIdentity)
                 {
-                    // Fully outside the footprint: drop the section (changed=true, null mesh).
-                    mode = 3;
-                    changed = true;
-                    if (bake) renderMatrix = Matrix4x4.ToNumerics(Matrix4x4.Translate(-bakeOffset));
-                    return null;
+                    bmin = new Vector3(bounds.MinX, bounds.MinY, bounds.MinZ);
+                    bmax = new Vector3(bounds.MaxX, bounds.MaxY, bounds.MaxZ);
                 }
-                if (!bake)
+                else
                 {
-                    // Fully inside: the baseline keeps the original command/mesh.
-                    return null;
+                    var x0 = float.MaxValue; var y0 = float.MaxValue; var z0 = float.MaxValue;
+                    var x1 = float.MinValue; var y1 = float.MinValue; var z1 = float.MinValue;
+                    for (var cx = 0; cx < 2; cx++)
+                        for (var cy = 0; cy < 2; cy++)
+                            for (var cz = 0; cz < 2; cz++)
+                            {
+                                var corner = new Vector3(cx == 0 ? bounds.MinX : bounds.MaxX,
+                                    cy == 0 ? bounds.MinY : bounds.MaxY, cz == 0 ? bounds.MinZ : bounds.MaxZ);
+                                var q = matrix.MultiplyPoint3x4(corner);
+                                x0 = Mathf.Min(x0, q.x); x1 = Mathf.Max(x1, q.x);
+                                y0 = Mathf.Min(y0, q.y); y1 = Mathf.Max(y1, q.y);
+                                z0 = Mathf.Min(z0, q.z); z1 = Mathf.Max(z1, q.z);
+                            }
+                    bmin = new Vector3(x0, y0, z0);
+                    bmax = new Vector3(x1, y1, z1);
                 }
-                // Fully inside + phase bake: every vertex needs the display translation even though the
-                // polygon is not clipped, so copy the source mesh once and bake its positions.
-                mode = 1;
-                changed = true;
-                renderMatrix = Matrix4x4.ToNumerics(Matrix4x4.Translate(-bakeOffset));
-                var full = new CpuMeshData();
-                full.SetVertexLayout(source.Layout, source.VertexCount);
-                foreach (var attr in source.Layout.Attributes)
+                if (MapOverlayGeometry.TryClassifyBounds(bmin, bmax, footprint_, out var boundsInside))
                 {
-                    var src = source.GetVertexStream(attr.Stream).AsSpan();
-                    var dst = full.GetVertexStream(attr.Stream).AsSpan();
-                    if (src.Length <= dst.Length) src.CopyTo(dst);
+                    if (boundsInside)
+                    {
+                        if (!bake) return null;
+                        if (explicitClip && bmax.y - bmin.y < 0.01f) decidedInsideBake = true;
+                    }
+                    else if (explicitClip && bmax.y - bmin.y < 0.01f)
+                    {
+                        mode = 3;
+                        changed = true;
+                        if (bake) renderMatrix = Matrix4x4.ToNumerics(Matrix4x4.Translate(-bakeOffset));
+                        return null;
+                    }
                 }
-                var fullStride = source.Layout.GetStreamStride(position.Stream);
-                var fullPositions = full.GetVertexStream(position.Stream).AsSpan();
-                for (int v = 0; v < source.VertexCount; v++)
-                {
-                    var p = positions[v];
-                    int at = v * fullStride + position.OffsetBytes;
-                    float x = p.X + bakeOffset.x, y = p.Y, z = p.Z + bakeOffset.z;
-                    MemoryMarshal.Write(fullPositions.Slice(at), in x);
-                    MemoryMarshal.Write(fullPositions.Slice(at + 4), in y);
-                    MemoryMarshal.Write(fullPositions.Slice(at + 8), in z);
-                }
-                full.SetIndexBufferParams(sub.IndexCount, MeshIndexFormat.UInt32);
-                var fullIndices = MemoryMarshal.Cast<byte, uint>(full.GetIndexBuffer().AsSpan());
-                for (int i = 0; i < sub.IndexCount; i++) fullIndices[i] = (uint)Index(sub.IndexStart + i);
-                full.SetSubMeshCount(1);
-                full.SetSubMesh(0, new SubMesh(0, sub.IndexCount));
-                // The constructor requests upload immediately; bounds must already be complete.
-                MeshArrays.RecalculateBounds(full);
-                return new NativeMesh(full) { DebugName = "REF snow-phase clipped overlay" };
             }
+            var positionStride = source.Layout.GetStreamStride(position.Stream);
+            var positionOffset = position.OffsetBytes;
+            var positionData = source.GetVertexStream(position.Stream).AsSpan();
+            var indexData = source.GetIndexBuffer().AsSpan();
+            var index16 = source.IndexFormat == MeshIndexFormat.UInt16;
+            var baseVertex = sub.BaseVertex;
+            if (!decidedInsideBake)
+            {
+                Vector3 min = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue), max = -min;
+                var indexEnd = sub.IndexStart + sub.IndexCount;
+                for (int i = sub.IndexStart; i < indexEnd; i++)
+                {
+                    var point = ReadPoint(positionData, IndexAt(indexData, index16, i, baseVertex),
+                        positionStride, positionOffset, pointIsIdentity, matrix);
+                    min = Vector3.Min(min, point); max = Vector3.Max(max, point);
+                }
+                if (!MapOverlayGeometry.IsClipCandidate(min, max, plan.Source.Size.x, plan.Source.Size.z, explicitClip)) return null;
+                if (MapOverlayGeometry.TryClassifyBounds(min, max, footprint_, out bool inside))
+                {
+                    if (!inside)
+                    {
+                        // Fully outside the footprint: drop the section (changed=true, null mesh).
+                        mode = 3;
+                        changed = true;
+                        if (bake) renderMatrix = Matrix4x4.ToNumerics(Matrix4x4.Translate(-bakeOffset));
+                        return null;
+                    }
+                    if (!bake)
+                    {
+                        // Fully inside: the baseline keeps the original command/mesh.
+                        return null;
+                    }
+                    // Fully inside + phase bake: every vertex needs the display translation even though the
+                    // polygon is not clipped, so copy the source mesh once and bake its positions.
+                }
+                else
+                {
+                    // Partial footprint overlap: clip triangles below.
+                    return BuildPartial(command, source, sub, position, footprint_, bake, bakeOffset,
+                        positionStride, positionOffset, positionData, indexData, index16, baseVertex,
+                        matrix, pointIsIdentity, out changed, out renderMatrix, out mode);
+                }
+            }
+            // Fully inside + phase bake: every vertex needs the display translation even though the
+            // polygon is not clipped, so copy the source mesh once and bake its positions.
+            mode = 1;
+            changed = true;
+            renderMatrix = Matrix4x4.ToNumerics(Matrix4x4.Translate(-bakeOffset));
+            var full = new CpuMeshData();
+            full.SetVertexLayout(source.Layout, source.VertexCount);
+            foreach (var attr in source.Layout.Attributes)
+            {
+                var src = source.GetVertexStream(attr.Stream).AsSpan();
+                var dst = full.GetVertexStream(attr.Stream).AsSpan();
+                if (src.Length <= dst.Length) src.CopyTo(dst);
+            }
+            var fullPositions = full.GetVertexStream(position.Stream).AsSpan();
+            for (int v = 0; v < source.VertexCount; v++)
+            {
+                var srcPos = positionData.Slice(v * positionStride + positionOffset);
+                float x = MemoryMarshal.Read<float>(srcPos) + bakeOffset.x;
+                float y = MemoryMarshal.Read<float>(srcPos.Slice(4));
+                float z = MemoryMarshal.Read<float>(srcPos.Slice(8)) + bakeOffset.z;
+                int at = v * positionStride + positionOffset;
+                MemoryMarshal.Write(fullPositions.Slice(at), in x);
+                MemoryMarshal.Write(fullPositions.Slice(at + 4), in y);
+                MemoryMarshal.Write(fullPositions.Slice(at + 8), in z);
+            }
+            full.SetIndexBufferParams(sub.IndexCount, MeshIndexFormat.UInt32);
+            var fullIndices = MemoryMarshal.Cast<byte, uint>(full.GetIndexBuffer().AsSpan());
+            for (int i = 0; i < sub.IndexCount; i++) fullIndices[i] = (uint)IndexAt(indexData, index16, sub.IndexStart + i, baseVertex);
+            full.SetSubMeshCount(1);
+            full.SetSubMesh(0, new SubMesh(0, sub.IndexCount));
+            // The constructor requests upload immediately; bounds must already be complete.
+            MeshArrays.RecalculateBounds(full);
+            return new NativeMesh(full) { DebugName = "REF snow-phase clipped overlay" };
+        }
+
+        private NativeMesh BuildPartial(in MeshDrawCommand command, CpuMeshData source, SubMesh sub,
+            VertexAttribute position, IReadOnlyList<Vector2> footprint_, bool bake, Vector3 bakeOffset,
+            int positionStride, int positionOffset, ReadOnlySpan<byte> positionData,
+            ReadOnlySpan<byte> indexData, bool index16, int baseVertex,
+            Matrix4x4 matrix, bool pointIsIdentity,
+            out bool changed, out System.Numerics.Matrix4x4 renderMatrix, out byte mode)
+        {
+            renderMatrix = command.Matrix;
+            mode = 0;
             var vertices = new List<(int a, int b, int c, Vector3 weights)>();
+            var sign = FootprintWindingSign(footprint_);
+            var footprintCount = footprint_.Count;
             for (int i = sub.IndexStart; i + 2 < sub.IndexStart + sub.IndexCount; i += 3)
             {
-                int a = Index(i), b = Index(i + 1), c = Index(i + 2);
-                var polygon = MapOverlayGeometry.Clip(Point(a), Point(b), Point(c), footprint_);
+                int a = IndexAt(indexData, index16, i, baseVertex);
+                int b = IndexAt(indexData, index16, i + 1, baseVertex);
+                int c = IndexAt(indexData, index16, i + 2, baseVertex);
+                var pa = ReadPoint(positionData, a, positionStride, positionOffset, pointIsIdentity, matrix);
+                var pb = ReadPoint(positionData, b, positionStride, positionOffset, pointIsIdentity, matrix);
+                var pc = ReadPoint(positionData, c, positionStride, positionOffset, pointIsIdentity, matrix);
+                // Exact same half-plane test as MapOverlayGeometry.Clip. Triangles wholly inside/outside the
+                // convex footprint (the common case for a boundary section) skip its per-triangle List
+                // allocations; straddling triangles still go through the shared clipping routine.
+                var allInside = true;
+                var allOutside = false;
+                for (int e = 0; e < footprintCount; e++)
+                {
+                    var p = footprint_[e];
+                    var q = footprint_[(e + 1) % footprintCount];
+                    float ex = q.x - p.x, ez = q.y - p.y;
+                    float da = sign * (ex * (pa.z - p.y) - ez * (pa.x - p.x));
+                    float db = sign * (ex * (pb.z - p.y) - ez * (pb.x - p.x));
+                    float dc = sign * (ex * (pc.z - p.y) - ez * (pc.x - p.x));
+                    if (da < 0f || db < 0f || dc < 0f) allInside = false;
+                    if (da < 0f && db < 0f && dc < 0f) { allOutside = true; break; }
+                }
+                if (allOutside) continue;
+                if (allInside)
+                {
+                    vertices.Add((a, b, c, Vector3.right));
+                    vertices.Add((a, b, c, Vector3.up));
+                    vertices.Add((a, b, c, Vector3.forward));
+                    continue;
+                }
+                var polygon = MapOverlayGeometry.Clip(pa, pb, pc, footprint_);
                 for (int k = 1; k + 1 < polygon.Count; k++)
                 {
                     vertices.Add((a, b, c, polygon[0].Weights));
@@ -512,20 +751,37 @@ namespace RimExodus.Maps
             foreach (var attr in source.Layout.Attributes)
             {
                 int stride = source.Layout.GetStreamStride(attr.Stream);
+                var src = source.GetVertexStream(attr.Stream).AsSpan();
                 var destination = output.GetVertexStream(attr.Stream).AsSpan();
+                bool isFloat = attr.Format == VertexAttributeFormat.Float32;
+                int size = isFloat ? 4 : 1;
                 for (int i = 0; i < vertices.Count; i++)
                 {
                     var v = vertices[i];
+                    int srcBaseA = v.a * stride + attr.OffsetBytes;
+                    int srcBaseB = v.b * stride + attr.OffsetBytes;
+                    int srcBaseC = v.c * stride + attr.OffsetBytes;
+                    int dstBase = i * stride + attr.OffsetBytes;
                     for (int component = 0; component < attr.Dimension; component++)
                     {
-                        int size = attr.Format == VertexAttributeFormat.Float32 ? 4 : 1;
-                        int offset = attr.OffsetBytes + component * size;
-                        float Read(int vertex) => size == 4
-                            ? MemoryMarshal.Read<float>(source.GetVertexStream(attr.Stream).AsSpan().Slice(vertex * stride + offset))
-                            : source.GetVertexStream(attr.Stream).AsSpan()[vertex * stride + offset];
-                        float value = Read(v.a) * v.weights.x + Read(v.b) * v.weights.y + Read(v.c) * v.weights.z;
-                        if (size == 4) MemoryMarshal.Write(destination.Slice(i * stride + offset), in value);
-                        else destination[i * stride + offset] = (byte)Mathf.Clamp(Mathf.RoundToInt(value), 0, 255);
+                        int offset = component * size;
+                        float value;
+                        if (isFloat)
+                        {
+                            float va = MemoryMarshal.Read<float>(src.Slice(srcBaseA + offset));
+                            float vb = MemoryMarshal.Read<float>(src.Slice(srcBaseB + offset));
+                            float vc = MemoryMarshal.Read<float>(src.Slice(srcBaseC + offset));
+                            value = va * v.weights.x + vb * v.weights.y + vc * v.weights.z;
+                            MemoryMarshal.Write(destination.Slice(dstBase + offset), in value);
+                        }
+                        else
+                        {
+                            float va = src[srcBaseA + offset];
+                            float vb = src[srcBaseB + offset];
+                            float vc = src[srcBaseC + offset];
+                            value = va * v.weights.x + vb * v.weights.y + vc * v.weights.z;
+                            destination[dstBase + offset] = (byte)Mathf.Clamp(Mathf.RoundToInt(value), 0, 255);
+                        }
                     }
                 }
             }
