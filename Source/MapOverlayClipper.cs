@@ -20,11 +20,14 @@ namespace RimExodus.Maps
     /// UV becomes a fixed world coordinate; the returned command matrix cancels it so world display
     /// positions are unchanged. Returning Vector3.zero leaves that map unbaked (its local XZ already is
     /// the world coordinate, e.g. the world-origin map). Null provider preserves the legacy host-relative
-    /// phase bake. The provider is cached per map by each clipper and must be stable for a session.
+    /// phase bake. The provider result is cached per map by each clipper; an optional
+    /// <see cref="VersionProvider"/> returns a version that invalidates that cache when the stable
+    /// origin, map registration, or adjacency changes (null keeps the old stable-for-session behavior).
     /// </summary>
     public static class SnowPhaseAnchor
     {
         public static Func<Verse.Map, Vector3> OffsetProvider;
+        public static Func<int> VersionProvider;
     }
 
     internal sealed class MapOverlayClipper : IDisposable
@@ -41,9 +44,11 @@ namespace RimExodus.Maps
         private readonly List<(NativeMesh, int, System.Numerics.Matrix4x4, bool, bool, Vector3)> stale = new();
         private readonly List<(int used, (NativeMesh, int, System.Numerics.Matrix4x4, bool, bool, Vector3) key)> eviction = new();
         // Each clipper belongs to one source map (MapRenderService keeps one clipper per plan.Source).
-        // Cache the provider result for that single map; a provider change, a different map, or
-        // Dispose clears it. (The previous Dictionary<Map,Vector3> held at most one entry.)
+        // Cache the provider result for that single map; a provider or version change, a different
+        // map, or Dispose clears it. (The previous Dictionary<Map,Vector3> held at most one entry.)
         private Func<Verse.Map, Vector3> snowPhaseProvider;
+        private Func<int> snowPhaseVersionProvider;
+        private int snowPhaseVersion = int.MinValue;
         private Verse.Map snowPhaseCachedMap;
         private Vector3 snowPhaseCachedOffset;
         private IReadOnlyList<Vector2> footprint;
@@ -263,9 +268,20 @@ namespace RimExodus.Maps
 
         private Vector3 GetSnowPhaseOffset(Func<Verse.Map, Vector3> provider, Verse.Map map)
         {
-            if (!ReferenceEquals(provider, snowPhaseProvider))
+            var versionProvider = SnowPhaseAnchor.VersionProvider;
+            var version = 0;
+            if (versionProvider != null)
+            {
+                try { version = versionProvider(); }
+                catch { version = 0; }
+            }
+            if (!ReferenceEquals(provider, snowPhaseProvider)
+                || !ReferenceEquals(versionProvider, snowPhaseVersionProvider)
+                || version != snowPhaseVersion)
             {
                 snowPhaseProvider = provider;
+                snowPhaseVersionProvider = versionProvider;
+                snowPhaseVersion = version;
                 snowPhaseCachedMap = null;
                 snowPhaseCachedOffset = Vector3.zero;
             }
@@ -459,6 +475,8 @@ namespace RimExodus.Maps
             snowPhaseCachedMap = null;
             snowPhaseCachedOffset = Vector3.zero;
             snowPhaseProvider = null;
+            snowPhaseVersionProvider = null;
+            snowPhaseVersion = int.MinValue;
             footprint = null;
         }
         private NativeMesh Build(in MeshDrawCommand command, MapRenderPlan plan, bool explicitClip, bool bake,

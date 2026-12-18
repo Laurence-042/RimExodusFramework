@@ -19,7 +19,7 @@ Vehicle Map Framework 的地图面向载具设计，并以叠加在 worldtile �
 | 原版多地图绘制入口 | `MapRuntime.Rendering.SetProvider` 接入原有逐图 Update/Draw 回调，保留队列并隔离常规 shader 参数；可见邻图的原版 Fleck/Mote（含爆炸闪光与烟雾）按本地图变换绘制；帧中只切焦点时，REF 让已经收集的宿主、plan 与物理相机保持到帧末。特殊相机和 GPU 管线仍有边界 |
 | 地图帧事务 | `MapRuntime.FrameTransitions.Queue` 在下一次渲染计划收集前执行完整的建图、销图、跨图搬运或焦点事务；随后由原版地图循环更新最终存活集合。批内重入延至下一帧，换档清空；无排队动作时零行为 |
 | 分区覆盖层裁切 | 17×17 格及以上的平面分区默认参与裁切，并保留覆盖半图的长条规则；更小的分区可用 `OverlayClipSelector` 显式选择。 [接口契约](doc/地图模块.md#原版回调绘制契约) |
-| 相邻地图雪层相位（1.7） | 原版回调邻图渲染路径中，**host 与邻图**的 `MatBases.Snow` 平面分区默认把**地图固定的世界原点偏移**（`SnowPhaseAnchor.OffsetProvider`，RE 传 `TileOrigin - 世界锚`）烘焙进顶点并以反向命令矩阵抵消，使所有图的雪贴图按同一世界坐标相位采样（切焦不换相位）；详见下方说明，1.6 路径不包含此逻辑 |
+| 相邻地图雪层相位（1.7） | 原版回调邻图渲染路径中，**host 与邻图**的 `MatBases.Snow` 平面分区默认把**地图固定的世界原点偏移**（`SnowPhaseAnchor.OffsetProvider`，RE 传 `TileOrigin - 世界锚`，`TileOrigin` 为每图持久化的稳定全局原点；可选 `SnowPhaseAnchor.VersionProvider` 在原点/地图注册/邻接变化时失效每图缓存）烘焙进顶点并以反向命令矩阵抵消，使所有图的雪贴图按同一世界坐标相位采样（切焦不换相位）；详见下方说明，1.6 路径不包含此逻辑 |
 | 无 worldtile 地图 | 口袋图创建、注册和公共 sourceMap 宿主服务 |
 | 区域模板与 prefab | 任意区域选择器，Home Area 是其中一种；逐实例 Scribe、地形、基架、屋顶、居住区、各存储区及其筛选与优先级、建顶／拆顶／忽略三区态、除污区、室内温度／真空度和重建回调；克隆时可获取源 Thing ID 与新实例的对应关系 |
 | 整图归档 | 全图选择的原版持久状态层；保留地图身份，支持卸载和恢复，可直接读取和更新归档 XML |
@@ -31,7 +31,7 @@ Vehicle Map Framework 的地图面向载具设计，并以叠加在 worldtile �
 
 区域模板、封存与 prefab 共用内容模型；整图归档是范围覆盖全图并包含地图级状态的特例。区域清空/替换事务、资源池和 Gravship 搬运尚未全部迁入。不要将 1.1.0 解释为所有规划能力均已完成。API、生命周期契约和剩余工作见 [地图模块](doc/地图模块.md)，最初调研见 [迁移备忘录](doc/迁移备忘录.md)。
 
-1.7 雪层相位对齐默认开启（仅消费方原生回调绘制路径调用 `MapOverlayClipper` 时生效，不依赖消费方设置）：在系统临时目录（`%TEMP%`）放置空文件 `rex-no-snow-phase-bake` 可临时关闭（删除恢复）；放置 `rex-snow-phase-log` 开启诊断日志 `rex-snow-phase.log`（默认不写任何日志、不创建文件；旧 opt-in 文件 `rex-snow-phase-bake` 已废弃并被忽略）。只处理 `MatBases.Snow` 的平面分区，统一走消费方 `OverlayFootprint` 裁剪 + 上述相位烘焙；不改变雪层材质、队列、模拟/存档；1.6 不启用。旧 `SeamSnowOwnerFill` 的 link/origin 坐标统一由消费方在 1.7 原生邻图渲染开启且未 opt-out 时处理。门控/日志文件最多每 120 帧（约 2 秒）重读一次，运行时切换暂停态也生效。
+1.7 雪层相位对齐默认开启（仅消费方原生回调绘制路径调用 `MapOverlayClipper` 时生效，不依赖消费方设置）：在系统临时目录（`%TEMP%`）放置空文件 `rex-no-snow-phase-bake` 可临时关闭（删除恢复）；放置 `rex-snow-phase-log` 开启诊断日志 `rex-snow-phase.log`（默认不写任何日志、不创建文件；旧 opt-in 文件 `rex-snow-phase-bake` 已废弃并被忽略）。只处理 `MatBases.Snow` 的平面分区，统一走消费方 `OverlayFootprint` 裁剪 + 上述相位烘焙；不改变雪层材质、队列、模拟/存档；1.6 不启用。消费方每图 offset 缓存在 `SnowPhaseAnchor.VersionProvider` 版本变化时清空重建；未提供版本回调时保持按 provider 引用/会话缓存的旧语义。旧 `SeamSnowOwnerFill` 的 link/origin 坐标统一由消费方在 1.7 原生邻图渲染开启且未 opt-out 时处理。门控/日志文件最多每 120 帧（约 2 秒）重读一次，运行时切换暂停态也生效。
 
 裁切缓存生命周期与等价优化（1.7）：`MapOverlayClipper` 按网格版本、submesh、局部矩阵与选择模式区分缓存；消费方给出新轮廓列表时先比较内容（顶点数与顺序一致且逐点平方距离 ≤1e-6，约 ≤1e-3 格），内容相同则复用旧轮廓与已有缓存，真正变化才释放。空闲 600 帧不用即释放；每个源图 clipper 最多保留 2048 条，超限时只淘汰超过 180 帧未使用的空闲项，活跃项与近 3 秒使用项不会因上限被驱逐。跨越边界的平面分区裁剪中，完全位于凸轮廓内/外的三角形使用与 `MapOverlayGeometry.Clip` 相同半平面判据的快路径（输出顶点顺序与权重不变），其余三角形仍调用原裁剪；属性插值循环只做不改变输出字节的优化（源/目标偏移均含 `attr.OffsetBytes`）。
 
