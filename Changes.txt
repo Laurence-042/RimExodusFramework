@@ -1,4 +1,6 @@
 未发布 / Unreleased
+- 新增 MapCameraSnapshot，供模组在切换地图时保留镜头的精确位置和缩放。RimExodus 和 Delta-V 现已使用此接口，请同步更新框架。
+  Mods can now use MapCameraSnapshot to preserve the camera’s precise position and zoom across map switches. Update the framework alongside RimExodus and Delta-V, which now use this API.
 - 接入说明：地图最上排和最右列的光照分区可能不足 17 格。RimExodus 现通过已有的 OverlayClipSelector 显式裁切这些分区，修复邻图边缘的半透明色带。此修复随 RimExodus 更新生效。
   Integration note: Lighting sections along the top and right edges of a map can be smaller than 17 cells. RimExodus now uses the existing OverlayClipSelector to clip these sections and prevent translucent bands along neighboring maps. The fix ships with RimExodus.
 

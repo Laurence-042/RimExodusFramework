@@ -16,19 +16,10 @@ namespace RimExodus.Maps
         private static bool resolved;
         private static bool ready;
 
-        private Game frameGame;
-        private Map frameHost;
+        private (Game game, Map map, MapCameraSnapshot camera) hostView, pending;
         private int frame = -1;
-        private Vector3 frameCameraPosition;
-        private float frameCameraSize;
         private int alignedFrame = -1;
         private bool active;
-
-        private bool restorePending;
-        private Game restoreGame;
-        private Map restoreMap;
-        private Vector3 restorePosition;
-        private float restoreSize;
 
         internal Vector3 CurrentCameraPosition => GetRootPosition(Find.CameraDriver);
 
@@ -38,17 +29,11 @@ namespace RimExodus.Maps
             if (Current.Game == null || host == null || host.Disposed || Find.CameraDriver == null
                 || !EnsureResolved())
             {
-                frameGame = null;
-                frameHost = null;
-                frame = -1;
-                alignedFrame = -1;
+                hostView = default;
                 return;
             }
-            frameGame = Current.Game;
-            frameHost = host;
+            hostView = (Current.Game, host, MapCameraSnapshot.Capture());
             frame = Time.frameCount;
-            frameCameraPosition = GetRootPosition(Find.CameraDriver);
-            frameCameraSize = Find.CameraDriver.RootSize;
             alignedFrame = -1;
         }
 
@@ -56,43 +41,33 @@ namespace RimExodus.Maps
 
         internal void AlignForMapUpdate()
         {
-            if (!active || frame != Time.frameCount || alignedFrame == frame || frameGame == null
-                || frameGame != Current.Game || frameHost == null || frameHost.Disposed
-                || Find.CurrentMap == null || Find.CurrentMap == frameHost || Find.CameraDriver == null
+            if (!active || frame != Time.frameCount || alignedFrame == frame || hostView.game == null
+                || hostView.game != Current.Game || hostView.map == null || hostView.map.Disposed
+                || Find.CurrentMap == null || Find.CurrentMap == hostView.map || Find.CameraDriver == null
                 || !EnsureResolved()) return;
 
-            CameraDriver driver = Find.CameraDriver;
-            restoreGame = Current.Game;
-            restoreMap = Find.CurrentMap;
-            restorePosition = GetRootPosition(driver);
-            restoreSize = driver.RootSize;
-            if (!Apply(driver, frameCameraPosition, frameCameraSize)) return;
-            restorePending = true;
+            var camera = MapCameraSnapshot.Capture();
+            if (!Apply(Find.CameraDriver, hostView.camera)) return;
+            pending = (Current.Game, Find.CurrentMap, camera);
             alignedFrame = frame;
         }
 
         internal void RestoreBeforeCameraUpdate(CameraDriver driver)
         {
-            if (!restorePending) return;
-            restorePending = false;
-            if (driver == null || restoreGame == null || restoreGame != Current.Game
-                || restoreMap == null || restoreMap.Disposed || Find.CurrentMap != restoreMap) return;
-            Apply(driver, restorePosition, restoreSize);
+            var view = pending;
+            pending = default;
+            if (view.game == null || view.game != Current.Game || view.map == null
+                || view.map.Disposed || Find.CurrentMap != view.map) return;
+            Apply(driver, view.camera);
         }
 
         internal void Clear()
         {
-            frameGame = null;
-            frameHost = null;
-            frame = -1;
-            alignedFrame = -1;
+            hostView = pending = default;
             active = false;
-            restorePending = false;
-            restoreGame = null;
-            restoreMap = null;
         }
 
-        private static Vector3 GetRootPosition(CameraDriver driver)
+        internal static Vector3 GetRootPosition(CameraDriver driver)
         {
             if (driver == null) return Vector3.zero;
             if (EnsureResolved())
@@ -103,14 +78,14 @@ namespace RimExodus.Maps
             return driver.MapPosition.ToVector3();
         }
 
-        private static bool Apply(CameraDriver driver, Vector3 position, float size)
+        private static bool Apply(CameraDriver driver, MapCameraSnapshot camera)
         {
             if (driver == null || !EnsureResolved()) return false;
             try
             {
                 // SetRootPosAndSize also resets input state. This is a physical display correction only.
-                rootPos(driver) = position;
-                rootSize(driver) = size;
+                rootPos(driver) = camera.Position;
+                rootSize(driver) = camera.RootSize;
                 applyPosition.Invoke(driver, null);
                 viewRectFrame.SetValue(null, -1);
                 return true;
