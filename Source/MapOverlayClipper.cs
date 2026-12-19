@@ -25,7 +25,7 @@ namespace RimExodus.Maps
         {
             if (plan.OverlayFootprint == null || plan.OverlayFootprint.Count < 3 || command.Mesh == null || command.Instancing != null)
                 return command;
-            var selection = plan.OverlayClipSelector?.Invoke(new MapDrawCommand(command));
+            var selection = plan.SelectClip(new MapDrawCommand(command));
             if (selection == false) return command;
             bool explicitClip = selection == true;
             var bounds = command.Mesh.Bounds;

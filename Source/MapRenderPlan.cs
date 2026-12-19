@@ -8,10 +8,15 @@ using Verse;
 
 namespace RimExodus.Maps
 {
+    public enum MapLightingMode { Native, Continuous, Independent }
+
     public sealed class MapRenderOptions
     {
         /// <summary>Positive back-to-front object rank for a native background view. Zero uses engine ordering.</summary>
         public int BackgroundOrder;
+        public MapLightingMode Lighting;
+        /// <summary>After sky update, return the dedicated tint material to keep only local light on sections.</summary>
+        public Func<Map, Material> SeparateSky;
         public bool DynamicThings = true;
         public bool Effects = true;
         public bool Overlays;
@@ -40,8 +45,14 @@ namespace RimExodus.Maps
         public readonly CellRect LocalView;
         private readonly MapRenderOptions options;
         public readonly int BackgroundOrder;
-        internal IReadOnlyList<Vector2> OverlayFootprint => options.OverlayFootprint;
-        internal Func<MapDrawCommand, bool?> OverlayClipSelector => options.OverlayClipSelector;
+        public readonly MapLightingMode Lighting;
+        /// <summary>Set only while submitting overlays already clipped to their own domain.</summary>
+        public bool OverlaysPreclipped;
+        internal IReadOnlyList<Vector2> OverlayFootprint => OverlaysPreclipped ? null : options.OverlayFootprint;
+        public Material SkyTint { get; private set; }
+        internal void PrepareSky() => SkyTint = options.SeparateSky?.Invoke(Source);
+        internal bool? SelectClip(MapDrawCommand command) => options.OverlayClipSelector?.Invoke(command)
+            ?? (Lighting == MapLightingMode.Continuous && MapLighting.DrawingSection ? true : (bool?)null);
         [ThreadStatic] private static MapRenderPlan drawing;
 
         public MapRenderPlan(Map source, Matrix4x4 transform, CellRect displayView, MapRenderOptions options = null)
@@ -51,6 +62,7 @@ namespace RimExodus.Maps
             LocalView = Transform.LocalView(displayView).ClipInsideMap(source);
             this.options = options ?? new MapRenderOptions();
             BackgroundOrder = this.options.BackgroundOrder;
+            Lighting = this.options.Lighting;
         }
         public bool TryPick(Vector3 point, out IntVec3 cell)
         {

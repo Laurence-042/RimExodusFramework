@@ -20,11 +20,32 @@ namespace RimExodus.Maps
             return Marker | (foreground ? 0x100000 : 0) | group;
         }
         private const int NativeOrder = 0x200000;
+        // One contiguous range after independent objects, before unscoped engine draws.
+        // Each stage has 32767 back-to-front ranks and the identity host at the end.
+        private const int Phased = 0x800000;
+        private const int HostRank = 0x7FFF;
+        private const int PhaseBase = 0x20000000;
+        internal static int PhaseLayer(int order, int phase)
+        {
+            if ((uint)order > HostRank) throw new ArgumentOutOfRangeException(nameof(order));
+            return Marker | Phased | NativeOrder | (phase << 15) | (order == 0 ? HostRank : order - 1);
+        }
+
+        internal static int DepthGroup(int layer)
+        {
+            if (!Tagged(layer)) return 0;
+            // Stage one isolates whole maps. Lighting and post-light draws share the
+            // last (focused) depth buffer, including across scene-grab slices.
+            if ((layer & Phased) != 0 && (layer & 0xFFFFF) >= HostRank) return 0;
+            return layer;
+        }
         internal const int OrderedSurface = 0x400000;
         // Reserve the native queue range and a trailing surface range for each background object.
         internal static int BackgroundQueue(int layer, int nativeQueue)
         {
             int group = layer & 0xFFFFF;
+            if ((layer & Phased) != 0)
+                return int.MinValue + PhaseBase + group * 8192 + Math.Max(0, Math.Min(8191, nativeQueue));
             if (group < 0x80000) return int.MinValue + 1;
             int order = (group - 0x80000) >> 4;
             int local = (layer & NativeOrder) != 0 ? Math.Max(0, Math.Min(8191, nativeQueue)) : 8192 + (group & 15);
@@ -35,7 +56,22 @@ namespace RimExodus.Maps
         internal static MeshDrawCommand OrderNative(in MeshDrawCommand command, int order)
         {
             if (order <= 0 || !IsMapColorPass(command.PassId)) return command;
-            int layer = Encode(MapDrawBackend.ObjectGroup(order, 0), false) | NativeOrder;
+            return WithLayer(command, Encode(MapDrawBackend.ObjectGroup(order, 0), false) | NativeOrder);
+        }
+
+        internal static MeshDrawCommand OrderPhased(in MeshDrawCommand command, MapRenderPlan plan, int lightQueue, SceneGrabPoint grab)
+        {
+            if (command.Material == null || !IsMapColorPass(command.PassId)) return command;
+            // Match FinalDrawItem.Reset, which promotes a draw to its shader's grab queue.
+            int queue = command.RenderQueueOverride > 0 ? command.RenderQueueOverride : command.Material.RenderQueue;
+            bool light = MapLighting.DrawingSection || (plan.SkyTint != null
+                && ReferenceEquals(command.Material, plan.SkyTint.engineMaterial));
+            int phase = MapLighting.Phase(Math.Max(queue, grab?.Queue ?? 0), lightQueue, light);
+            return WithLayer(command, PhaseLayer(plan.BackgroundOrder, phase));
+        }
+
+        private static MeshDrawCommand WithLayer(in MeshDrawCommand command, int layer)
+        {
             return new MeshDrawCommand(command.Mesh, command.Material, command.PropertyRange, command.Matrix,
                 command.SubmeshIndex, command.PassId, command.Instancing, command.RenderQueueOverride,
                 layer, command.Storage);
@@ -61,6 +97,7 @@ namespace RimExodus.Maps
                 {
                     RenderQueue.SetValue(__result, BackgroundQueue(__result.Layer, __result.RenderQueue));
                     bool native = (__result.Layer & NativeOrder) != 0;
+                    if ((__result.Layer & Phased) != 0) group += 0x100000;
                     group = (group << 30) | (native ? __result.SortKey.High >> 34 : 0UL);
                     if (native) within = __result.SortKey.Low;
                 }
@@ -127,7 +164,7 @@ namespace RimExodus.Maps
             private static unsafe void Prefix(in FrameContext frameContext, FinalDrawItem draw)
             {
                 if (!recording) return;
-                int group = Tagged(draw.Layer) ? draw.Layer : 0;
+                int group = DepthGroup(draw.Layer);
                 if (previous == group) return;
                 previous = group;
                 ClearDepth(in frameContext);

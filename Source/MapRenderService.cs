@@ -18,6 +18,14 @@ namespace RimExodus.Maps
         private readonly MapRenderFrameCoordinator frameCoordinator = new MapRenderFrameCoordinator();
         private Map host;
         private int frame = -1;
+        private Color hostSky;
+        private int skyFrame = -1;
+        internal Color HostSky
+        {
+            get => skyFrame >= 0 && skyFrame >= frame - 1 ? hostSky : MapLighting.Neutral;
+            set { hostSky = value; skyFrame = frame; }
+        }
+        internal bool MultipleViews => views.Count > 1;
         /// <summary>The focus map captured when this frame's plans were collected. It remains stable
         /// even when simulation changes the live CurrentMap before the map update loop finishes.</summary>
         public Map FrameHost => frame == Time.frameCount ? host : null;
@@ -64,7 +72,9 @@ namespace RimExodus.Maps
             materialCursor = 0;
             UnityClipper.BeginFrame();
 #endif
-            host = Find.CurrentMap;
+            var nextHost = Find.CurrentMap;
+            if (host != nextHost) skyFrame = -1;
+            host = nextHost;
             frame = Time.frameCount;
             frameCoordinator.BeginFrame(host);
             if (host == null || !WorldRendererUtility.DrawingMap || LongEventHandler.ShouldWaitForEvent)
@@ -129,7 +139,7 @@ namespace RimExodus.Maps
         }
         public void Clear()
         {
-            views.Clear(); scratch.Clear(); host = null; frame = -1;
+            views.Clear(); scratch.Clear(); host = null; frame = skyFrame = -1;
             frameCoordinator.Clear();
 #if RIMWORLD_1_7
             foreach (var clipper in clippers.Values) clipper.Dispose();

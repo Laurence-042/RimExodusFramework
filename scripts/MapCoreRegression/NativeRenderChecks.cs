@@ -73,7 +73,12 @@ internal static class NativeRenderChecks
                 Check(Math.Abs(output[i * 5 + 3] - (output[i * 5] + 10) / 40) < 0.0001f, "Clipped U agrees with source position");
                 Check(Math.Abs(output[i * 5 + 4] - (output[i * 5 + 2] + 10) / 40) < 0.0001f, "Clipped V agrees with source position");
             }
-            Check(ReferenceEquals(clipper.Clip(draw, plan).Mesh, clipped.Mesh), "Unchanged mesh reuses clipped cache");
+            plan.OverlaysPreclipped = true;
+            Check(ReferenceEquals(clipper.Clip(draw, plan).Mesh, mesh)
+                && ReferenceEquals(clipper.Clip(draw, secondPlan).Mesh, clipped.Mesh),
+                "Preclipped overlays bypass clipping only on their own plan");
+            plan.OverlaysPreclipped = false;
+            Check(ReferenceEquals(clipper.Clip(draw, plan).Mesh, clipped.Mesh), "Normal draws resume using the clipped cache");
             mesh.MarkCpuStorageChanged();
             Check(!ReferenceEquals(clipper.Clip(draw, plan).Mesh, clipped.Mesh), "Mesh version change rebuilds clipping");
             foreach (float padding in new[] { 1f, 10f, 200f })
@@ -243,8 +248,36 @@ internal static class NativeRenderChecks
         Check(expected.Reverse().OrderBy(i => i.SortKey).SequenceEqual(expected)
             && expected[1].RenderQueue < expected[3].RenderQueue && expected[4].RenderQueue == 2000,
             "Final opaque/transparent/extra/host/foreground draws sort as complete objects even in reversed registration order");
+        int Surface(int rank, int queue, bool light = false)
+            => WaylithMapLayers.PhaseLayer(rank, MapLighting.Phase(queue, 3100, light));
+        var surfacePlan = new MapRenderPlan(map, Matrix4x4.identity, plan.LocalView,
+            new MapRenderOptions { Lighting = MapLightingMode.Continuous, BackgroundOrder = 1 });
+        var tint = new MeshDrawCommand(null, material, sourceRange, frozen.Matrix, 2, 0, null, 3099, 7);
+        var late = WaylithMapLayers.OrderPhased(main, surfacePlan, 3100, null);
+        MapLighting.DrawingSection = true;
+        var lightSection = WaylithMapLayers.OrderPhased(tint, surfacePlan, 3100, null);
+        MapLighting.DrawingSection = false;
+        Check(late.Layer == Surface(1, 4300) && late.Instancing == main.Instancing
+            && lightSection.Layer == Surface(1, 3100)
+            && WaylithMapLayers.OrderPhased(instancedCommand, surfacePlan, 3100, null).Layer == instancedCommand.Layer,
+            "Effective queue, explicit section, instancing and auxiliary pass survive phased routing");
+        var stages = new[] {
+            Item(Surface(1, 3098), 3098, 6), Item(Surface(0, 2000), 2000, 5),
+            Item(Surface(1, 3099, true), 3099, 4), Item(Surface(1, 3100), 3100, 3),
+            Item(Surface(0, 3100), 3100, 2), Item(Surface(1, 4200), 4200, 1),
+            Item(Surface(0, 3200), 3200, 0)
+        };
+        Check(stages.Reverse().OrderBy(i => i.SortKey).SequenceEqual(stages)
+            && stages.Reverse().OrderBy(i => i.RenderQueue).SequenceEqual(stages),
+            "All surfaces precede tint and light, then post-light effects, in both sort paths");
+        Check(WaylithMapLayers.DepthGroup(stages[0].Layer) != 0
+            && stages.Skip(1).All(i => WaylithMapLayers.DepthGroup(i.Layer) == 0),
+            "Keep host depth through lighting and late effects");
         var grab = (SceneGrabPoint)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(SceneGrabPoint));
         typeof(SceneGrabPoint).GetProperty("Queue")!.SetValue(grab, 3000);
+        Check(WaylithMapLayers.OrderPhased(new MeshDrawCommand(null, material, sourceRange,
+            frozen.Matrix, 2, 0, null, 2800, 7), plan, 2999, grab).Layer == Surface(plan.BackgroundOrder, 4300),
+            "A grab above the light queue promotes a draw into the late stage");
         List<SceneGrabPoint> grabs = new() { grab };
         WaylithMapLayers.CollectOrderedGrab(second.Layer, grab, ref grabs);
         WaylithMapLayers.CollectOrderedGrab(first.Layer, grab, ref grabs);
@@ -253,6 +286,11 @@ internal static class NativeRenderChecks
             && grabs[2].Queue == WaylithMapLayers.BackgroundQueue(first.Layer, 3000)
             && WaylithMapLayers.GrabSource(grabs[1]) == grab && WaylithMapLayers.GrabSource(grab) == grab,
             "Each map schedules its own grab at the material boundary and writes the shader's original target");
+        WaylithMapLayers.CollectOrderedGrab(stages[0].Layer, grab, ref grabs);
+        WaylithMapLayers.CollectOrderedGrab(stages[5].Layer, grab, ref grabs);
+        Check(grabs.Count == 5 && grabs[3].Queue < stages[0].RenderQueue
+            && grabs[4].Queue > stages[4].RenderQueue && grabs[4].Queue < stages[5].RenderQueue
+            && WaylithMapLayers.GrabSource(grabs[4]) == grab, "Separate scene grabs follow the consuming stage");
         material.SetFloat(materialId, 100);
         Check(values[materialId].FloatValue == 23, "Later shared material writes do not change submitted neighbor values");
         MeshDrawSubmission.ClearFrameSubmissions();

@@ -171,7 +171,10 @@ namespace RimExodus.Maps
                 command = MapRuntime.Current.Rendering.Clip(command, plan);
                 if (command.Mesh == null) return false;
                 command = Freeze(command, plan.Transform.Matrix);
-                if (plan.BackgroundOrder > 0)
+                if (plan.Lighting == MapLightingMode.Continuous && MapRuntime.Current.Rendering.MultipleViews)
+                    command = WaylithMapLayers.OrderPhased(command, plan,
+                        Verse.MatBases.LightOverlay.renderQueue, command.Material?.Shader.SceneGrab);
+                else if (plan.BackgroundOrder > 0)
                     command = WaylithMapLayers.OrderNative(command, plan.BackgroundOrder);
                 return true;
             }
@@ -180,6 +183,12 @@ namespace RimExodus.Maps
         [ThreadStatic] private static MapShaderState active;
         private readonly Dictionary<int, Action> restores = new Dictionary<int, Action>();
         private readonly Dictionary<int, Action<Material>> bindings = new Dictionary<int, Action<Material>>();
+        // Unity keeps lighting and later effects in its own transparent queue (including
+        // instance batches). Only pre-light content needs the per-map depth boundary.
+        private static bool UseBackgroundBuffer(MapRenderPlan plan, Material material)
+            => plan.BackgroundOrder > 0 && (plan.Lighting != MapLightingMode.Continuous
+                || !MapLighting.DrawingSection && material.renderQueue < Verse.MatBases.LightOverlay.renderQueue);
+
         private static Material FreezeMaterial(Material material)
         {
             var copy = MapRuntime.Current.Rendering.MaterialCopy(material);
@@ -244,11 +253,12 @@ namespace RimExodus.Maps
                 var plan = MapRenderScope.Current;
                 if (plan == null || __2 == null) return true;
                 var selection = plan.OverlayFootprint?.Count >= 3
-                    ? plan.OverlayClipSelector?.Invoke(new MapDrawCommand(__0, __1, __2, __5, __6, __3)) : null;
+                    ? plan.SelectClip(new MapDrawCommand(__0, __1, __2, __5, __6, __3)) : null;
                 if (!MapRuntime.Current.Rendering.UnityClipper.Clip(ref __0, __1, ref __5, plan, selection)) return false;
+                bool ordered = UseBackgroundBuffer(plan, __2);
                 __1 = plan.Transform.Matrix * __1;
                 __2 = FreezeMaterial(__2);
-                if (plan.BackgroundOrder <= 0 || MapDrawCapture.Active) return true;
+                if (!ordered || MapDrawCapture.Active) return true;
                 var buffers = MapRuntime.Current.Rendering.OrderedBuffers;
                 if (!buffers.DrawsOnMapCamera(__4, __3, __7)) return true;
                 int group = MapDrawBackend.ObjectGroup(plan.BackgroundOrder, 0);
@@ -272,9 +282,10 @@ namespace RimExodus.Maps
                 // Never mutate the caller's persistent instance matrices.
                 var transformed = new Matrix4x4[__4];
                 for (int i = 0; i < __4; i++) transformed[i] = plan.Transform.Matrix * __3[i];
+                bool ordered = UseBackgroundBuffer(plan, __2);
                 __3 = transformed;
                 __2 = FreezeMaterial(__2);
-                if (plan.BackgroundOrder <= 0) return true;
+                if (!ordered) return true;
                 var buffers = MapRuntime.Current.Rendering.OrderedBuffers;
                 if (!buffers.DrawsOnMapCamera(__9, __8, __6)) return true;
                 Vector3 centre = default;
