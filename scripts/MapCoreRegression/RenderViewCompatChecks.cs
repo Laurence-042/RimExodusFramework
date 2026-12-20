@@ -13,6 +13,9 @@ internal static class RenderViewCompatChecks
     public static CellRect ViewQuery() => CellRect.Empty;
     public static void CameraPostfix(ref CellRect __result) => __result = CellRect.FromLimits(38, 57, 249, 249);
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static byte[] SnowRebuildFixture() => new byte[4096];
+
     // Simulate the two independent IsoRim query entrances. Do not call BoxVisible from MeshVisible:
     // the reference implementation evaluates the planes itself in each entrance.
     private static class CullFixture
@@ -120,6 +123,30 @@ internal static class RenderViewCompatChecks
             frameViews[map] = view;
             Check(frameService.FrameHost == frameHost, "Render frame retains the host captured with its plans");
             Check(frameService.GetView(map) == view, "Collected plan survives a later live-focus mismatch in the same frame");
+
+            // Exercise the actual timing hooks without initializing the game's snow materials.
+            var hSnow = new Harmony("REF.Regression.SnowProbe");
+            try
+            {
+                var hooks = typeof(SnowMeshProbe).GetNestedType("RegeneratePatch", BindingFlags.NonPublic);
+                hSnow.Patch(AccessTools.Method(typeof(RenderViewCompatChecks), nameof(SnowRebuildFixture)),
+                    prefix: new HarmonyMethod(AccessTools.Method(hooks, "Prefix")),
+                    postfix: new HarmonyMethod(AccessTools.Method(hooks, "Postfix")));
+                var probe = view.SnowProbe = new SnowMeshProbe();
+                Scope(view);
+                GC.KeepAlive(SnowRebuildFixture());
+                Scope(null);
+                GC.KeepAlive(SnowRebuildFixture());
+                Scope(new MapRenderPlan(map, Matrix4x4.identity, view.LocalView));
+                GC.KeepAlive(SnowRebuildFixture());
+                var report = new System.Text.StringBuilder();
+                probe.AppendAndReset(report);
+                var sample = System.Text.RegularExpressions.Regex.Match(report.ToString(),
+                    @"SnowRegenerate: calls=1 [^\r\n]*managedBytes=(\d+)");
+                Check(sample.Success && long.Parse(sample.Groups[1].Value) >= 4096,
+                    "Only the opted-in plan records snow regeneration and its managed allocation");
+            }
+            finally { hSnow.UnpatchAll(hSnow.Id); view.SnowProbe = null; Scope(null); }
 
             var target = AccessTools.Method(typeof(RenderViewCompatChecks), nameof(ViewQuery));
             var viewHook = AccessTools.Method(typeof(MapRenderScope).GetNestedType("ViewPatch", BindingFlags.NonPublic), "Postfix");

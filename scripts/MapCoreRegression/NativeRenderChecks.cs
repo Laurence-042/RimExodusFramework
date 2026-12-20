@@ -276,15 +276,27 @@ internal static class NativeRenderChecks
         layout.Prepare(new[] { surfacePlan }, (_, _) => true);
         Check(surfacePlan.OverlayFootprint.Max(p => p.x) == 20, "Removing a neighbor restores the whole map");
         surfacePlan.ClipEnvironment = default;
-        var snowSection = (Verse.Section)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Verse.Section));
-        HarmonyLib.AccessTools.Field(typeof(Verse.Section), "map").SetValue(snowSection, map);
-        snowSection.botLeft = new Verse.IntVec3(17, 0, 17);
-        var snow = (Verse.SectionLayer_Snow)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Verse.SectionLayer_Snow));
-        HarmonyLib.AccessTools.Field(typeof(Verse.SectionLayer), "section").SetValue(snow, snowSection);
-        var solid = new Verse.LayerSubMesh(new UnityEngine.Mesh(), null);
-        snow.subMeshes = new() { solid };
-        Verse.SectionLayerGeometryMaker_Solid.MakeBaseGeometry(snowSection, solid, Verse.AltitudeLayer.Terrain);
+        (Verse.Section, Verse.SectionLayer_Snow, Verse.LayerSubMesh) SnowSectionAt(int x, int z)
+        {
+            var section = (Verse.Section)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Verse.Section));
+            HarmonyLib.AccessTools.Field(typeof(Verse.Section), "map").SetValue(section, map);
+            section.botLeft = new Verse.IntVec3(x, 0, z);
+            var layer = (Verse.SectionLayer_Snow)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Verse.SectionLayer_Snow));
+            HarmonyLib.AccessTools.Field(typeof(Verse.SectionLayer), "section").SetValue(layer, section);
+            var subMesh = new Verse.LayerSubMesh(new UnityEngine.Mesh(), null);
+            layer.subMeshes = new() { subMesh };
+            Verse.SectionLayerGeometryMaker_Solid.MakeBaseGeometry(section, subMesh, Verse.AltitudeLayer.Terrain);
+            return (section, layer, subMesh);
+        }
+        var (snowSection, snow, solid) = SnowSectionAt(17, 17);
         var ground = new MapGroundClipper();
+        var snowProbe = surfacePlan.SnowProbe = new SnowMeshProbe();
+        string ReadSnowWindow()
+        {
+            var report = new System.Text.StringBuilder();
+            snowProbe.AppendAndReset(report);
+            return report.ToString();
+        }
         var groundMatrix = System.Numerics.Matrix4x4.Identity;
         int sampled = 0;
         layout.Prepare(new[] { surfacePlan }, (_, p) => { sampled++; return p.x == 18; });
@@ -302,16 +314,62 @@ internal static class NativeRenderChecks
         solid.FinalizeMesh(Verse.MeshParts.Colors);
         var recolored = ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh, ref groundMatrix, true);
         Check(recolored != filtered && recolored.CpuStorage.IndexCount == 72 && sampled == 9,
-            "Color update replaces the copy without re-sampling terrain");
+            "Adding a missing color channel changes the layout and rebuilds the copy");
+        void SetSnowColors(byte seed)
+        {
+            solid.Clear(Verse.MeshParts.Colors);
+            for (int i = 0; i < solid.verts.Count; i++)
+                solid.colors.Add(new Color32((byte)(i + seed), (byte)(seed + 1), 17, (byte)(255 - i)));
+            solid.FinalizeMesh(Verse.MeshParts.Colors);
+        }
+        void CheckColorUpdate(MapRenderPlan owner, Waylith.Graphics.Meshes.Mesh cached,
+            System.Numerics.Matrix4x4 expectedMatrix, byte seed)
+        {
+            var storage = cached.CpuStorage;
+            var version = cached.Version;
+            var before = storage.GetVertexStream(0).AsSpan().ToArray();
+            var indices = storage.GetIndexBuffer().AsSpan().ToArray();
+            var bounds = storage.Bounds;
+            SetSnowColors(seed);
+            var source = solid.mesh.EngineMesh;
+            var sourceVersion = source.Version;
+            var originalBytes = source.CpuStorage.GetVertexStream(0).AsSpan().ToArray();
+            var matrix = System.Numerics.Matrix4x4.Identity;
+            var updated = ground.Clip(owner, snow, source, ref matrix, true);
+            Check(updated == cached && updated.CpuStorage == storage && updated.Version == version + 1
+                && matrix == expectedMatrix && storage.Bounds.Equals(bounds)
+                && storage.GetIndexBuffer().AsSpan().SequenceEqual(indices),
+                "Color changes reuse the mesh, CPU storage, clipped indices, bounds and compensation");
+            Check(source.Version == sourceVersion && source.CpuStorage.GetVertexStream(0).AsSpan().SequenceEqual(originalBytes),
+                "Color refresh never writes the original mesh");
+            int stride = storage.Layout.GetStreamStride(0);
+            storage.Layout.TryGetAttribute(VertexAttributeSemantic.Color, out var color);
+            for (int offset = color.OffsetBytes; offset < before.Length; offset += stride)
+                originalBytes.AsSpan(offset, 4).CopyTo(before.AsSpan(offset, 4));
+            Check(storage.GetVertexStream(0).AsSpan().SequenceEqual(before),
+                "Every color byte comes from the new source and every other byte stays intact");
+            matrix = System.Numerics.Matrix4x4.Identity;
+            Check(ground.Clip(owner, snow, source, ref matrix, true) == cached && cached.Version == version + 1
+                && matrix == expectedMatrix, "A repeated submission uses the refreshed version without a second upload");
+        }
+        CheckColorUpdate(surfacePlan, recolored, System.Numerics.Matrix4x4.Identity, 19);
         // Rotate and translate a real Solid mesh. Reuse it when the neighbor becomes host.
         var pose = Matrix4x4.TRS(new Vector3(15.5f, 0, -7.25f), Quaternion.Euler(0, 30, 0), Vector3.one);
-        var moved = new MapRenderPlan(map, pose, plan.LocalView);
+        var moved = new MapRenderPlan(map, pose, plan.LocalView) { SnowProbe = snowProbe };
         var otherHost = new MapRenderPlan(neighborMap, Matrix4x4.identity, plan.LocalView);
         var otherView = new MapRenderPlan(neighborMap, pose.inverse, plan.LocalView);
         layout.Clear();
         layout.Prepare(new[] { otherHost, moved }, (_, p) => p.x == 18);
         var original = solid.mesh.EngineMesh;
         var baked = ground.Clip(moved, snow, original, ref groundMatrix, true);
+        string firstWindow = ReadSnowWindow();
+        Check(firstWindow.Contains("REFSnowClip: calls=6 ") && firstWindow.Contains("REFSnowClone: calls=3 ")
+            && firstWindow.Contains("REFSnowColorUpdate: calls=1 ")
+            && firstWindow.Contains("hits=2 misses=4 hitRate=33.33% bypass=0 cold=1 sourceChanged=0 versionChanged=2 phaseChanged=1"),
+            "Version misses include one layout rebuild and one in-place color update");
+        Check(System.Text.RegularExpressions.Regex.IsMatch(firstWindow,
+            @"REFSnowClone: [^\r\n]*managedBytes=[1-9]\d* nativeBufferBytes=[1-9]\d*"),
+            "Mesh clones report managed allocation and native buffer capacity separately");
         var firstPoint = MeshArrays.GetPositions(baked.CpuStorage)[0];
         var expectedPoint = pose.MultiplyPoint3x4(solid.verts[0]);
         Check(baked != original && baked.CpuStorage.IndexCount == 72
@@ -320,6 +378,10 @@ internal static class NativeRenderChecks
             "Partial ground copies change object XZ only and leave source vertices intact");
         var reverse = groundMatrix;
         Check(reverse == Matrix4x4.ToNumerics(pose.inverse), "Draw cancels the baked transform before display");
+        CheckColorUpdate(moved, baked, reverse, 51);
+        var refreshWindow = ReadSnowWindow();
+        Check(refreshWindow.Contains("REFSnowColorUpdate: calls=1 ") && refreshWindow.Contains("REFSnowClone: calls=0 ")
+            && refreshWindow.Contains("nativeBufferBytes=0"), "A baked snow color update needs no clone");
         for (int pass = 0; pass < 8; pass++)
         {
             layout.Prepare(new[] { surfacePlan, otherView }, (_, p) => p.x == 18);
@@ -342,6 +404,12 @@ internal static class NativeRenderChecks
         groundMatrix = System.Numerics.Matrix4x4.Identity;
         Check(ground.Clip(surfacePlan, snow, original, ref groundMatrix, true) == original && groundMatrix.IsIdentity,
             "Layout clear restores original full-section mesh and matrix");
+        string reuseWindow = ReadSnowWindow();
+        Check(reuseWindow.Contains("REFSnowClip: calls=9 ") && reuseWindow.Contains("REFSnowClone: calls=0 ")
+            && reuseWindow.Contains("nativeBufferBytes=0") && reuseWindow.Contains("hits=8 misses=0 hitRate=100.00% bypass=1"),
+            "A new window excludes sand and counts unmodified snow outside the cache hit rate");
+        Check(ReadSnowWindow().Contains("hits=0 misses=0 hitRate=n/a bypass=0"),
+            "Empty windows do not carry forward cache samples");
         ground.Trim(map);
         var periodic = new MapRenderPlan(map, Matrix4x4.Translate(new Vector3(64, 0, -128)), plan.LocalView);
         layout.Prepare(new[] { otherHost, periodic }, (_, _) => true);
@@ -364,6 +432,47 @@ internal static class NativeRenderChecks
             "Map removal expires cell selection and unknown topology passes through");
         ground.Trim(clear: true);
         solid.mesh.EngineMesh.Dispose();
+
+        // A full 17x17 section on a translated/rotated neighbor still needs its baked XZ.
+        // Keep the same section size and bounds when changing geometry to exercise the guards.
+        (_, snow, solid) = SnowSectionAt(0, 0);
+        SetSnowColors(3);
+        layout.Clear();
+        layout.Prepare(new[] { otherHost, moved }, (_, _) => true);
+        var largeSource = solid.mesh.EngineMesh;
+        Waylith.Graphics.Meshes.Mesh SubmitSnow()
+        {
+            var matrix = System.Numerics.Matrix4x4.Identity;
+            return ground.Clip(moved, snow, largeSource, ref matrix, true);
+        }
+        var large = SubmitSnow();
+        Check(large != largeSource && large.VertexCount == 17 * 17 * 9 && large.IndexCount == 17 * 17 * 24,
+            "Full transformed snow retains every triangle");
+        ReadSnowWindow();
+        CheckColorUpdate(moved, large, reverse, 72);
+        long sameColorsVersion = large.Version;
+        SetSnowColors(72);
+        Check(SubmitSnow() == large && large.Version == sameColorsVersion,
+            "An identical color rewrite consumes the source version without requesting another upload");
+        Check(SubmitSnow() == large && ReadSnowWindow().Contains("REFSnowColorUpdate: calls=2 "),
+            "The next submission hits after a redundant source update");
+        solid.verts[1] += new Vector3(.125f, 0, 0);
+        solid.mesh.SetVertices(solid.verts);
+        var displaced = SubmitSnow();
+        Check(displaced != large && displaced != largeSource,
+            "A vertex moved inside the same bounds requires fresh geometry");
+        solid.verts[1] -= new Vector3(.125f, 0, 0);
+        solid.mesh.SetVertices(solid.verts);
+        var restoredSnow = SubmitSnow();
+        (solid.tris[0], solid.tris[1]) = (solid.tris[1], solid.tris[0]);
+        solid.mesh.SetTriangles(solid.tris, 0);
+        var rewound = SubmitSnow();
+        Check(rewound != restoredSnow && rewound != largeSource && rewound.CpuStorage.GetIndexBuffer().AsSpan()
+            .SequenceEqual(largeSource.CpuStorage.GetIndexBuffer().AsSpan()),
+            "Equal index counts do not conceal a triangle winding change");
+        ground.Trim(clear: true);
+        largeSource.Dispose();
+
         var tint = new MeshDrawCommand(null, material, sourceRange, frozen.Matrix, 2, 0, null, 3099, 7);
         var late = WaylithMapLayers.OrderPhased(main, surfacePlan, 3100, null);
         MapLighting.Layer = (Verse.SectionLayer_LightingOverlay)System.Runtime.CompilerServices.RuntimeHelpers

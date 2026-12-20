@@ -52,6 +52,8 @@ namespace RimExodus.Maps
         internal Func<Map, IntVec3, bool> HasTerrain { get; private set; }
 #if RIMWORLD_1_7
         internal Matrix4x4 GroundTransform = Matrix4x4.identity;
+        /// <summary>Optional snow diagnostics, shared by the consumer's plans for a measurement window.</summary>
+        public SnowMeshProbe SnowProbe;
 #endif
         private IReadOnlyList<Vector2> environmentArea;
         /// <summary>Only while submitting a map-local environment overlay. Restore in a finally block.</summary>

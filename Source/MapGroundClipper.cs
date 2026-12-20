@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using Time = UnityEngine.Time;
 using Matrix = UnityEngine.Matrix4x4;
 using NativeMatrix = System.Numerics.Matrix4x4;
+using Position = System.Numerics.Vector3;
 using Waylith.Graphics.Meshes;
 #else
 using UnityEngine;
@@ -31,6 +32,8 @@ namespace RimExodus.Maps
             internal long Version;
             internal Matrix Transform;
             internal NativeMatrix Compensation;
+            internal SnowGeometry Geometry;
+            internal MeshBounds Bounds, SubBounds;
 #endif
             internal void Release()
             {
@@ -41,6 +44,9 @@ namespace RimExodus.Maps
                     UnityEngine.Object.Destroy(Output);
 #endif
                 Source = Output = null;
+#if RIMWORLD_1_7
+                Geometry = null;
+#endif
             }
         }
 
@@ -74,6 +80,94 @@ namespace RimExodus.Maps
         }
 
 #if RIMWORLD_1_7
+        // 1.7 SetColors replaces the source CPU storage. Compare in source space: the
+        // cached copy can already have different XZ coordinates and fewer triangles.
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SnowVertex
+        {
+            public Position Point;
+            public uint Color;
+        }
+
+        // One reference shape per section size and index format, shared across maps.
+        // A nonstandard mesh still goes through the normal validated copy path.
+        private sealed class SnowGeometry
+        {
+            private readonly Position[] points;
+            private readonly byte[] indices;
+            private readonly MeshIndexFormat format;
+
+            internal SnowGeometry(CpuMeshData source, CellRect rect)
+            {
+                var input = Vertices(source);
+                var origin = new Position(rect.minX, 0, rect.minZ);
+                points = new Position[input.Length];
+                for (int i = 0; i < input.Length; i++) points[i] = input[i].Point - origin;
+                indices = source.GetIndexBuffer().AsSpan().ToArray();
+                format = source.IndexFormat;
+            }
+
+            internal bool Matches(CpuMeshData source, CellRect rect)
+            {
+                if (source.VertexCount != points.Length || source.IndexFormat != format
+                    || !source.GetIndexBuffer().AsSpan().SequenceEqual(indices)) return false;
+                var input = Vertices(source);
+                var origin = new Position(rect.minX, 0, rect.minZ);
+                for (int i = 0; i < points.Length; i++)
+                    if (input[i].Point != points[i] + origin) return false;
+                return true;
+            }
+        }
+
+        private readonly Dictionary<(int, int, MeshIndexFormat), SnowGeometry> snowShapes = new();
+
+        private static Span<SnowVertex> Vertices(CpuMeshData data)
+            => MemoryMarshal.Cast<byte, SnowVertex>(data.GetVertexStream(0).AsSpan());
+
+        private SnowGeometry SnowShape(CpuMeshData source, CellRect rect)
+        {
+            var layout = source.Layout;
+            if (layout.StreamCount != 1 || layout.Attributes.Length != 2 || layout.GetStreamStride(0) != 16
+                || !layout.TryGetAttribute(VertexAttributeSemantic.Position, out var pos)
+                || pos.Format != VertexAttributeFormat.Float32 || pos.Dimension != 3 || pos.OffsetBytes != 0
+                || !layout.TryGetAttribute(VertexAttributeSemantic.Color, out var color)
+                || color.Format != VertexAttributeFormat.UNorm8 || color.Dimension != 4 || color.OffsetBytes != 12
+                || source.GetVertexStream(0).LengthBytes != source.VertexCount * 16) return null;
+            var key = (rect.Width, rect.Height, source.IndexFormat);
+            if (!snowShapes.TryGetValue(key, out var shape))
+                snowShapes.Add(key, shape = new SnowGeometry(source, rect));
+            return shape.Matches(source, rect) ? shape : null;
+        }
+
+        private static bool RefreshColors(Copy copy, CellRect rect, SnowMeshProbe probe)
+        {
+            var source = copy.Source.CpuStorage;
+            var target = copy.Output.CpuStorage;
+            var sample = new SnowMeshProbe.Sample(probe?.ColorUpdate);
+            if (source.Layout.Id != target.Layout.Id || source.SubMeshes.Length != 1
+                || source.GetVertexStream(0).LengthBytes != target.GetVertexStream(0).LengthBytes
+                || source.Bounds.Min != copy.Bounds.Min || source.Bounds.Max != copy.Bounds.Max) return false;
+            var sub = source.SubMeshes[0];
+            if (sub.Topology != MeshTopology.Triangles || sub.BaseVertex != 0 || sub.IndexStart != 0
+                || sub.IndexCount != rect.Area * 24 || sub.Bounds.Min != copy.SubBounds.Min
+                || sub.Bounds.Max != copy.SubBounds.Max || !copy.Geometry.Matches(source, rect)) return false;
+
+            // Validate the entire input before writing. Only the REF-owned mesh is mutable.
+            var input = Vertices(source);
+            var output = Vertices(target);
+            bool changed = false;
+            for (int i = 0; i < input.Length; i++)
+            {
+                if (output[i].Color == input[i].Color) continue;
+                output[i].Color = input[i].Color;
+                changed = true;
+            }
+            if (changed) copy.Output.MarkCpuStorageChanged();
+            copy.Version = copy.Source.Version;
+            sample.Dispose();
+            return true;
+        }
+
         // Snow samples object XZ directly. All four repeat samplers share a 64-cell period.
         internal static bool SamePhase(Matrix a, Matrix b)
             => Math.Abs(a.m03 - b.m03) < .0001f && Math.Abs(a.m23 - b.m23) < .0001f
@@ -99,6 +193,10 @@ namespace RimExodus.Maps
         internal Mesh Clip(MapRenderPlan plan, SectionLayer layer, Mesh mesh)
 #endif
         {
+#if RIMWORLD_1_7
+            var probe = layer is SectionLayer_Snow ? plan.SnowProbe : null;
+            using var clipSample = new SnowMeshProbe.Sample(probe?.Clip);
+#endif
             if (layer.subMeshes.Count != 1 || mesh == null) return mesh;
             var sm = layer.subMeshes[0];
 #if RIMWORLD_1_7
@@ -122,7 +220,23 @@ namespace RimExodus.Maps
 #if RIMWORLD_1_7
             if (copy.Source == mesh && copy.Version == mesh.Version && SamePhase(copy.Transform, transform))
             {
+                if (probe != null) probe.Hits++;
                 if (bake && copy.Output != mesh) matrix = copy.Compensation;
+                return copy.Output;
+            }
+            if (probe != null)
+            {
+                // Attribute a miss to the first failed key in lookup order.
+                if (copy.Source == null) probe.Cold++;
+                else if (copy.Source != mesh) probe.SourceChanged++;
+                else if (copy.Version != mesh.Version) probe.VersionChanged++;
+                else probe.PhaseChanged++;
+            }
+            if (copy.Geometry != null && copy.Source == mesh && copy.Output != null && copy.Output != mesh
+                && copy.Version != mesh.Version && SamePhase(copy.Transform, transform)
+                && RefreshColors(copy, rect, probe))
+            {
+                if (bake) matrix = copy.Compensation;
                 return copy.Output;
             }
             copy.Transform = transform;
@@ -147,7 +261,13 @@ namespace RimExodus.Maps
             for (int i = 0; i < sm.tris.Count; i++)
                 if ((narrow ? small[i] : large[i]) != sm.tris[i]) return copy.Output = mesh;
             if (block.Cells?.Length == 0) return null;
-            var data = source.Clone();
+            if (layer is SectionLayer_Snow)
+            {
+                copy.Geometry = SnowShape(source, rect);
+                copy.Bounds = source.Bounds;
+                copy.SubBounds = source.SubMeshes[0].Bounds;
+            }
+            var data = probe == null ? source.Clone() : probe.Clone(source);
             if (bake && source.Layout.TryGetAttribute(VertexAttributeSemantic.Position, out var pos)
                 && pos.Format == VertexAttributeFormat.Float32 && pos.Dimension == 3)
             {
@@ -203,6 +323,9 @@ namespace RimExodus.Maps
                     expired.Add(pair.Key);
             foreach (var key in expired) Release(key);
             expired.Clear();
+#if RIMWORLD_1_7
+            if (blocks.Count == 0) snowShapes.Clear();
+#endif
         }
 
         private void Release((Map, int, int) key)

@@ -22,6 +22,7 @@ internal static class CorePatchInstallationChecks
             Check(patched.Contains(AccessTools.Method(typeof(Verse.RegionAndRoomUpdater), "RebuildAllRegionsAndRooms")), "prefab generation environment binds native room rebuild");
             Check(patched.Contains(AccessTools.Method(typeof(Verse.Map), "FinalizeInit")), "prefab generation completion/failure cleanup binds");
             Check(patched.Contains(AccessTools.Method(typeof(Verse.Map), "MapUpdate")), "native rendering frame hook installed");
+            Check(patched.Contains(AccessTools.Method(typeof(Verse.SectionLayer_Snow), "Regenerate")), "snow regeneration probe binds");
             Check(patched.Contains(AccessTools.PropertySetter(typeof(Verse.Current), "Game")), "render resources released on game change");
             var callbacks = patched.Select(Harmony.GetPatchInfo).SelectMany(p =>
                 p.Prefixes.Concat(p.Postfixes).Concat(p.Transpilers).Concat(p.Finalizers))

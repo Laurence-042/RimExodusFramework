@@ -1,4 +1,6 @@
 未发布 / Unreleased
+- RimWorld 1.7 下，积雪厚度变化时会尽量复用已有的雪层网格，减少同时显示多张地图时的内存分配。
+  On RimWorld 1.7, snow depth changes now reuse existing snow meshes when possible, reducing memory allocations while multiple maps are visible.
 - 修复切换到相邻地图时，部分地面可能突然闪亮一帧的问题。
   Fixed a brief flash of light on parts of the ground when switching to a neighboring map.
 - RimWorld 1.7 下，相邻地图的积雪和积沙纹理现在能跨缝对齐，切换到邻图时纹理位置也能保持稳定。
