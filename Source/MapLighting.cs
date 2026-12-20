@@ -8,7 +8,11 @@ namespace RimExodus.Maps
     // lighting section: exterior masks and third-party passes can share LightOverlay.
     internal static class MapLighting
     {
-        [System.ThreadStatic] internal static bool DrawingSection;
+        [System.ThreadStatic] internal static MapDrawLayer Layer;
+        internal static SectionLayer Solid => Layer != null &&
+            (Layer.GetType() == typeof(SectionLayer_Snow) || Layer.GetType() == typeof(SectionLayer_Sand))
+                ? (SectionLayer)Layer : null;
+        internal static bool DrawingSection => Layer is SectionLayer_LightingOverlay;
         internal static readonly Color Neutral = new Color(1f, 1f, 1f, 0f);
 
         // Commands tied with the light queue retain their native order within the band.
@@ -41,12 +45,13 @@ namespace RimExodus.Maps
         private static class LayerPatch
         {
             [HarmonyPriority(Priority.First)]
-            private static bool Prefix(MapDrawLayer __instance, out bool __state)
+            private static bool Prefix(MapDrawLayer __instance, out MapDrawLayer __state)
             {
-                __state = DrawingSection;
-                DrawingSection = __instance is SectionLayer_LightingOverlay;
+                __state = Layer;
+                Layer = __instance;
                 if (!(__instance is MapDrawLayer_ExteriorLightingOverlay overlay)) return true;
                 var plan = MapRenderScope.Current;
+                if (plan?.HasTerrain != null) return false;
                 if (plan?.Lighting != MapLightingMode.Independent
                     || plan.Source.mapDrawer.GetGlobalLayer<MapDrawLayer_ExteriorLightingOverlay>() != overlay) return true;
                 if (MapRenderScope.NeighborActive) return false;
@@ -54,7 +59,7 @@ namespace RimExodus.Maps
                 return true;
             }
 
-            private static void Finalizer(bool __state) => DrawingSection = __state;
+            private static void Finalizer(MapDrawLayer __state) => Layer = __state;
         }
 
         private static readonly MeshParts GeometryParts = MeshParts.Verts | MeshParts.Tris | MeshParts.Colors;

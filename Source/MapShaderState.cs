@@ -252,6 +252,12 @@ namespace RimExodus.Maps
             {
                 var plan = MapRenderScope.Current;
                 if (plan == null || __2 == null) return true;
+                if (plan.HasTerrain != null && !plan.OverlaysPreclipped && __5 == 0
+                    && MapLighting.Solid is Verse.SectionLayer solid)
+                {
+                    __0 = MapRuntime.Current.Rendering.Ground.Clip(plan, solid, __0);
+                    if (__0 == null) return false;
+                }
                 var selection = plan.OverlayFootprint?.Count >= 3
                     ? plan.SelectClip(new MapDrawCommand(__0, __1, __2, __5, __6, __3)) : null;
                 if (!MapRuntime.Current.Rendering.UnityClipper.Clip(ref __0, __1, ref __5, plan, selection)) return false;

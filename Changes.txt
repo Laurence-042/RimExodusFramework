@@ -1,4 +1,8 @@
 未发布 / Unreleased
+- 改善相邻地图接缝处的光照和战雾显示，减少重叠与断层。
+  Improved lighting and fog of war at map seams to reduce overlaps and gaps.
+- 修复相邻地图接缝处部分地面上的积雪和积沙消失的问题。请同步更新 RimExodus。
+  Fixed snow and sand disappearing on some ground near map seams. Please update RimExodus as well.
 - 改善相邻地图接缝处的夜间光照。请与 RimExodus 和 Delta-V 同步更新，以保持舰船间的遮挡和自由镜头下的天色覆盖。
   Improved nighttime lighting at map seams. Update alongside RimExodus and Delta-V to preserve ship occlusion and sky tint coverage when panning freely.
 - 新增 MapCameraSnapshot，供模组在切换地图时保留镜头的精确位置和缩放。RimExodus 和 Delta-V 现已使用此接口，请同步更新框架。

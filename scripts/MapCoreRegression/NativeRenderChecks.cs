@@ -252,11 +252,69 @@ internal static class NativeRenderChecks
             => WaylithMapLayers.PhaseLayer(rank, MapLighting.Phase(queue, 3100, light));
         var surfacePlan = new MapRenderPlan(map, Matrix4x4.identity, plan.LocalView,
             new MapRenderOptions { Lighting = MapLightingMode.Continuous, BackgroundOrder = 1 });
+        var edge = new Verse.CellRect(17, 34, 2, 3);
+        Check(MapGroundClipper.SelectCells(edge, map, (_, _) => true) == null
+            && MapGroundClipper.SelectCells(edge, map, (_, _) => false).Length == 0
+            && MapGroundClipper.SelectCells(edge, map, (_, p) => p.x == 17 ? p.z == 36 : p.z == 34)
+                .SequenceEqual(new[] { 2, 3 }), "Solid cells use the clipped column height and retain exact cell groups");
+        var neighborMap = (Verse.Map)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Verse.Map));
+        neighborMap.info = new Verse.MapInfo { Size = map.Size };
+        var adjacent = new MapRenderPlan(neighborMap, Matrix4x4.Translate(new Vector3(15.5f, 0, 0)), plan.LocalView);
+        var layout = new MapSurfaceLayout();
+        var pair = new[] { surfacePlan, adjacent };
+        layout.Prepare(pair, (_, _) => true);
+        var originalRegion = surfacePlan.HorizonArea;
+        layout.Prepare(pair, (_, _) => true);
+        Check(ReferenceEquals(originalRegion, surfacePlan.HorizonArea) && surfacePlan.OverlayFootprint == null
+            && plan.OverlayFootprint == footprint, "Stable surface leaves terrain alone and preserves legacy clipping");
+        adjacent.ClipEnvironment = (true, null);
+        surfacePlan.ClipEnvironment = (true, null);
+        Check(Math.Abs(surfacePlan.OverlayFootprint.Max(p => p.x) - 17.75f) < .001f
+            && Math.Abs(adjacent.OverlayFootprint.Min(p => p.x) - 2.25f) < .001f
+            && adjacent.OverlayFootprint.Max(p => p.x) == 20 && adjacent.HorizonArea.Max(p => p.x) > 20,
+            "Fractional environment domains meet at one bisector and only the horizon extends past the map");
+        layout.Prepare(new[] { surfacePlan }, (_, _) => true);
+        Check(surfacePlan.OverlayFootprint.Max(p => p.x) == 20, "Removing a neighbor restores the whole map");
+        surfacePlan.ClipEnvironment = default;
+        var snowSection = (Verse.Section)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Verse.Section));
+        HarmonyLib.AccessTools.Field(typeof(Verse.Section), "map").SetValue(snowSection, map);
+        snowSection.botLeft = new Verse.IntVec3(17, 0, 17);
+        var snow = (Verse.SectionLayer_Snow)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Verse.SectionLayer_Snow));
+        HarmonyLib.AccessTools.Field(typeof(Verse.SectionLayer), "section").SetValue(snow, snowSection);
+        var solid = new Verse.LayerSubMesh(new UnityEngine.Mesh(), null);
+        snow.subMeshes = new() { solid };
+        Verse.SectionLayerGeometryMaker_Solid.MakeBaseGeometry(snowSection, solid, Verse.AltitudeLayer.Terrain);
+        var ground = new MapGroundClipper();
+        int sampled = 0;
+        layout.Prepare(new[] { surfacePlan }, (_, p) => { sampled++; return p.x == 18; });
+        var filtered = ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh);
+        Check(filtered != solid.mesh.EngineMesh && filtered.CpuStorage.IndexCount == 72
+            && solid.mesh.EngineMesh.CpuStorage.IndexCount == 216 && sampled == 9,
+            "Original Solid geometry filters a 3x3 edge section without modifying the source");
+        int indexWidth = filtered.CpuStorage.IndexFormat == MeshIndexFormat.UInt16 ? 2 : 4;
+        Check(filtered.CpuStorage.GetIndexBuffer().AsSpan().SequenceEqual(
+            solid.mesh.EngineMesh.CpuStorage.GetIndexBuffer().AsSpan().Slice(72 * indexWidth, 72 * indexWidth)),
+            "Only the middle column's triangle groups survive, in original order");
+        Check(ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh) == filtered, "Unchanged ground mesh reused");
+        solid.Clear(Verse.MeshParts.Colors);
+        solid.colors.AddRange(Enumerable.Repeat(new Color32(1, 2, 3, 4), solid.verts.Count));
+        solid.FinalizeMesh(Verse.MeshParts.Colors);
+        var recolored = ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh);
+        Check(recolored != filtered && recolored.CpuStorage.IndexCount == 72 && sampled == 9,
+            "Color update replaces the copy without re-sampling terrain");
+        ground.Trim(map);
+        solid.tris[0] = 9;
+        Check(ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh) == solid.mesh.EngineMesh && sampled == 18,
+            "Map removal expires cell selection and unknown topology passes through");
+        ground.Trim(clear: true);
+        solid.mesh.EngineMesh.Dispose();
         var tint = new MeshDrawCommand(null, material, sourceRange, frozen.Matrix, 2, 0, null, 3099, 7);
         var late = WaylithMapLayers.OrderPhased(main, surfacePlan, 3100, null);
-        MapLighting.DrawingSection = true;
+        MapLighting.Layer = (Verse.SectionLayer_LightingOverlay)System.Runtime.CompilerServices.RuntimeHelpers
+            .GetUninitializedObject(typeof(Verse.SectionLayer_LightingOverlay));
         var lightSection = WaylithMapLayers.OrderPhased(tint, surfacePlan, 3100, null);
-        MapLighting.DrawingSection = false;
+        Check(surfacePlan.OverlayFootprint?.Count == 4, "Lighting opts in even for partial sections");
+        MapLighting.Layer = null;
         Check(late.Layer == Surface(1, 4300) && late.Instancing == main.Instancing
             && lightSection.Layer == Surface(1, 3100)
             && WaylithMapLayers.OrderPhased(instancedCommand, surfacePlan, 3100, null).Layer == instancedCommand.Layer,

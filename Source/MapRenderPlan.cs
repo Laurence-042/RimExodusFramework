@@ -48,10 +48,26 @@ namespace RimExodus.Maps
         public readonly MapLightingMode Lighting;
         /// <summary>Set only while submitting overlays already clipped to their own domain.</summary>
         public bool OverlaysPreclipped;
-        internal IReadOnlyList<Vector2> OverlayFootprint => OverlaysPreclipped ? null : options.OverlayFootprint;
+        public IReadOnlyList<Vector2> HorizonArea { get; private set; }
+        internal Func<Map, IntVec3, bool> HasTerrain { get; private set; }
+        private IReadOnlyList<Vector2> environmentArea;
+        /// <summary>Only while submitting a map-local environment overlay. Restore in a finally block.</summary>
+        public (bool enabled, Material only) ClipEnvironment;
+        internal void SetSurface(Func<Map, IntVec3, bool> hasTerrain, IReadOnlyList<Vector2> horizon, IReadOnlyList<Vector2> area)
+        {
+            HasTerrain = hasTerrain;
+            HorizonArea = horizon;
+            environmentArea = area;
+        }
+        internal IReadOnlyList<Vector2> OverlayFootprint => OverlaysPreclipped ? null
+            : HasTerrain == null ? options.OverlayFootprint
+            : ClipEnvironment.enabled || MapLighting.DrawingSection || MapLighting.Layer is SectionLayer_FogOfWar
+                ? environmentArea : null;
         public Material SkyTint { get; private set; }
         internal void PrepareSky() => SkyTint = options.SeparateSky?.Invoke(Source);
-        internal bool? SelectClip(MapDrawCommand command) => options.OverlayClipSelector?.Invoke(command)
+        internal bool? SelectClip(MapDrawCommand command) => HasTerrain != null
+            ? ClipEnvironment.only == null || command.UsesMaterial(ClipEnvironment.only)
+            : options.OverlayClipSelector?.Invoke(command)
             ?? (Lighting == MapLightingMode.Continuous && MapLighting.DrawingSection ? true : (bool?)null);
         [ThreadStatic] private static MapRenderPlan drawing;
 

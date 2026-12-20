@@ -16,6 +16,7 @@ namespace RimExodus.Maps
         private readonly Dictionary<Map, MapRenderPlan> views = new Dictionary<Map, MapRenderPlan>();
         private readonly List<MapRenderPlan> scratch = new List<MapRenderPlan>();
         private readonly MapRenderFrameCoordinator frameCoordinator = new MapRenderFrameCoordinator();
+        internal readonly MapGroundClipper Ground = new MapGroundClipper();
         private Map host;
         private int frame = -1;
         private Color hostSky;
@@ -35,6 +36,17 @@ namespace RimExodus.Maps
         private readonly Dictionary<Map, MapOverlayClipper> clippers = new Dictionary<Map, MapOverlayClipper>();
         internal Waylith.Rendering.MeshDrawCommand Clip(in Waylith.Rendering.MeshDrawCommand command, MapRenderPlan plan)
         {
+            if (plan.HasTerrain != null && !plan.OverlaysPreclipped && command.Instancing == null
+                && command.SubmeshIndex == 0 && MapLighting.Solid is SectionLayer solid)
+            {
+                var mesh = Ground.Clip(plan, solid, command.Mesh);
+                if (mesh == command.Mesh) return command;
+                if (mesh == null) return default;
+                return new Waylith.Rendering.MeshDrawCommand(mesh, command.Material, command.PropertyRange,
+                    command.Matrix, command.SubmeshIndex, command.PassId, command.Instancing,
+                    command.RenderQueueOverride, command.Layer, command.Storage);
+            }
+            if (plan.OverlayFootprint == null) return command;
             if (!clippers.TryGetValue(plan.Source, out var clipper))
                 clippers.Add(plan.Source, clipper = new MapOverlayClipper());
             return clipper.Clip(command, plan);
@@ -77,6 +89,7 @@ namespace RimExodus.Maps
             host = nextHost;
             frame = Time.frameCount;
             frameCoordinator.BeginFrame(host);
+            if (frame % 60 == 0) Ground.Trim();
             if (host == null || !WorldRendererUtility.DrawingMap || LongEventHandler.ShouldWaitForEvent)
             { Clear(); return; }
 #if RIMWORLD_1_7
@@ -133,6 +146,7 @@ namespace RimExodus.Maps
         internal void Forget(Map map)
         {
             views.Remove(map);
+            Ground.Trim(map);
 #if RIMWORLD_1_7
             if (clippers.TryGetValue(map, out var clipper)) { clipper.Dispose(); clippers.Remove(map); }
 #endif
@@ -141,6 +155,7 @@ namespace RimExodus.Maps
         {
             views.Clear(); scratch.Clear(); host = null; frame = skyFrame = -1;
             frameCoordinator.Clear();
+            Ground.Trim(clear: true);
 #if RIMWORLD_1_7
             foreach (var clipper in clippers.Values) clipper.Dispose();
             clippers.Clear();
