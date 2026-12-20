@@ -50,6 +50,9 @@ namespace RimExodus.Maps
         public bool OverlaysPreclipped;
         public IReadOnlyList<Vector2> HorizonArea { get; private set; }
         internal Func<Map, IntVec3, bool> HasTerrain { get; private set; }
+#if RIMWORLD_1_7
+        internal Matrix4x4 GroundTransform = Matrix4x4.identity;
+#endif
         private IReadOnlyList<Vector2> environmentArea;
         /// <summary>Only while submitting a map-local environment overlay. Restore in a finally block.</summary>
         public (bool enabled, Material only) ClipEnvironment;

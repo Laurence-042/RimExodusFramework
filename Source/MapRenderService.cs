@@ -39,11 +39,13 @@ namespace RimExodus.Maps
             if (plan.HasTerrain != null && !plan.OverlaysPreclipped && command.Instancing == null
                 && command.SubmeshIndex == 0 && MapLighting.Solid is SectionLayer solid)
             {
-                var mesh = Ground.Clip(plan, solid, command.Mesh);
+                var matrix = command.Matrix;
+                var mesh = Ground.Clip(plan, solid, command.Mesh, ref matrix,
+                    command.Material != null && command.Material.Shader == MatBases.Snow.engineMaterial.Shader);
                 if (mesh == command.Mesh) return command;
                 if (mesh == null) return default;
                 return new Waylith.Rendering.MeshDrawCommand(mesh, command.Material, command.PropertyRange,
-                    command.Matrix, command.SubmeshIndex, command.PassId, command.Instancing,
+                    matrix, command.SubmeshIndex, command.PassId, command.Instancing,
                     command.RenderQueueOverride, command.Layer, command.Storage);
             }
             if (plan.OverlayFootprint == null) return command;

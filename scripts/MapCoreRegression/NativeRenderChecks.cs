@@ -285,9 +285,10 @@ internal static class NativeRenderChecks
         snow.subMeshes = new() { solid };
         Verse.SectionLayerGeometryMaker_Solid.MakeBaseGeometry(snowSection, solid, Verse.AltitudeLayer.Terrain);
         var ground = new MapGroundClipper();
+        var groundMatrix = System.Numerics.Matrix4x4.Identity;
         int sampled = 0;
         layout.Prepare(new[] { surfacePlan }, (_, p) => { sampled++; return p.x == 18; });
-        var filtered = ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh);
+        var filtered = ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh, ref groundMatrix, true);
         Check(filtered != solid.mesh.EngineMesh && filtered.CpuStorage.IndexCount == 72
             && solid.mesh.EngineMesh.CpuStorage.IndexCount == 216 && sampled == 9,
             "Original Solid geometry filters a 3x3 edge section without modifying the source");
@@ -295,16 +296,71 @@ internal static class NativeRenderChecks
         Check(filtered.CpuStorage.GetIndexBuffer().AsSpan().SequenceEqual(
             solid.mesh.EngineMesh.CpuStorage.GetIndexBuffer().AsSpan().Slice(72 * indexWidth, 72 * indexWidth)),
             "Only the middle column's triangle groups survive, in original order");
-        Check(ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh) == filtered, "Unchanged ground mesh reused");
+        Check(ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh, ref groundMatrix, true) == filtered, "Unchanged ground mesh reused");
         solid.Clear(Verse.MeshParts.Colors);
         solid.colors.AddRange(Enumerable.Repeat(new Color32(1, 2, 3, 4), solid.verts.Count));
         solid.FinalizeMesh(Verse.MeshParts.Colors);
-        var recolored = ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh);
+        var recolored = ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh, ref groundMatrix, true);
         Check(recolored != filtered && recolored.CpuStorage.IndexCount == 72 && sampled == 9,
             "Color update replaces the copy without re-sampling terrain");
+        // Rotate and translate a real Solid mesh. Reuse it when the neighbor becomes host.
+        var pose = Matrix4x4.TRS(new Vector3(15.5f, 0, -7.25f), Quaternion.Euler(0, 30, 0), Vector3.one);
+        var moved = new MapRenderPlan(map, pose, plan.LocalView);
+        var otherHost = new MapRenderPlan(neighborMap, Matrix4x4.identity, plan.LocalView);
+        var otherView = new MapRenderPlan(neighborMap, pose.inverse, plan.LocalView);
+        layout.Clear();
+        layout.Prepare(new[] { otherHost, moved }, (_, p) => p.x == 18);
+        var original = solid.mesh.EngineMesh;
+        var baked = ground.Clip(moved, snow, original, ref groundMatrix, true);
+        var firstPoint = MeshArrays.GetPositions(baked.CpuStorage)[0];
+        var expectedPoint = pose.MultiplyPoint3x4(solid.verts[0]);
+        Check(baked != original && baked.CpuStorage.IndexCount == 72
+            && Math.Abs(firstPoint.X - expectedPoint.x) < .0001f && Math.Abs(firstPoint.Z - expectedPoint.z) < .0001f
+            && firstPoint.Y == expectedPoint.y && MeshArrays.GetPositions(original.CpuStorage)[0].X == 17,
+            "Partial ground copies change object XZ only and leave source vertices intact");
+        var reverse = groundMatrix;
+        Check(reverse == Matrix4x4.ToNumerics(pose.inverse), "Draw cancels the baked transform before display");
+        for (int pass = 0; pass < 8; pass++)
+        {
+            layout.Prepare(new[] { surfacePlan, otherView }, (_, p) => p.x == 18);
+            groundMatrix = System.Numerics.Matrix4x4.Identity;
+            Check(ground.Clip(surfacePlan, snow, original, ref groundMatrix, true) == baked && groundMatrix == reverse,
+                $"Focus switch {pass} reuses mesh and matching compensation, {surfacePlan.GroundTransform}, {groundMatrix}");
+            layout.Prepare(new[] { otherHost, moved }, (_, p) => p.x == 18);
+        }
+        ground.Trim(map);
+        layout.Prepare(new[] { otherHost, moved }, (_, _) => true);
+        var sand = (Verse.SectionLayer_Sand)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Verse.SectionLayer_Sand));
+        HarmonyLib.AccessTools.Field(typeof(Verse.SectionLayer), "section").SetValue(sand, snowSection);
+        sand.subMeshes = new() { solid };
+        groundMatrix = System.Numerics.Matrix4x4.Identity;
+        var full = ground.Clip(moved, sand, original, ref groundMatrix, false);
+        Check(full != original && full.CpuStorage.IndexCount == 216 && groundMatrix == reverse,
+            "Full sand sections bake without changing topology");
+        layout.Clear();
+        layout.Prepare(new[] { surfacePlan }, (_, _) => true);
+        groundMatrix = System.Numerics.Matrix4x4.Identity;
+        Check(ground.Clip(surfacePlan, snow, original, ref groundMatrix, true) == original && groundMatrix.IsIdentity,
+            "Layout clear restores original full-section mesh and matrix");
+        ground.Trim(map);
+        var periodic = new MapRenderPlan(map, Matrix4x4.Translate(new Vector3(64, 0, -128)), plan.LocalView);
+        layout.Prepare(new[] { otherHost, periodic }, (_, _) => true);
+        Check(ground.Clip(periodic, snow, original, ref groundMatrix, true) == original && groundMatrix.IsIdentity,
+            "Whole Snow texture periods need no copy");
+        var third = (Verse.Map)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Verse.Map));
+        third.info = new Verse.MapInfo { Size = map.Size };
+        var thirdView = new MapRenderPlan(third, Matrix4x4.Translate(new Vector3(0, 0, 20)), plan.LocalView);
+        layout.Prepare(new[] { otherHost, moved, thirdView }, (_, _) => true);
+        var fromMap = new MapRenderPlan(third, pose.inverse * thirdView.Transform.Matrix, plan.LocalView);
+        layout.Prepare(new[] { surfacePlan, otherView, fromMap }, (_, _) => true);
+        Check(MapGroundClipper.SamePhase(thirdView.GroundTransform, fromMap.GroundTransform),
+            "A closed three-map projection preserves the third map's phase");
+        layout.Prepare(new[] { new MapRenderPlan(third, Matrix4x4.identity, plan.LocalView) }, (_, _) => true);
+        layout.Prepare(new[] { surfacePlan }, (_, p) => { sampled++; return p.x == 18; });
+        Check(surfacePlan.GroundTransform == Matrix4x4.identity, "Unrelated host resets the texture frame");
         ground.Trim(map);
         solid.tris[0] = 9;
-        Check(ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh) == solid.mesh.EngineMesh && sampled == 18,
+        Check(ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh, ref groundMatrix, true) == solid.mesh.EngineMesh && sampled == 18,
             "Map removal expires cell selection and unknown topology passes through");
         ground.Trim(clear: true);
         solid.mesh.EngineMesh.Dispose();

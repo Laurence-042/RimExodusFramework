@@ -18,7 +18,7 @@ Vehicle Map Framework 的地图面向载具设计，并以叠加在 worldtile �
 | 静态区块绘制 | 按表面层和材质合批静态平面，按脏区重建和释放，已接入 Delta-V 船壳 |
 | 原版多地图绘制入口 | `MapRuntime.Rendering.SetProvider` 接入原有逐图 Update/Draw 回调，保留队列并隔离常规 shader 参数；可见邻图的原版 Fleck/Mote（含爆炸闪光与烟雾）按本地图变换绘制；帧中只切焦点时，REF 让已经收集的宿主、plan 与物理相机保持到帧末。特殊相机和 GPU 管线仍有边界 |
 | 地图帧事务 | `MapRuntime.FrameTransitions.Queue` 在下一次渲染计划收集前执行完整的建图、销图、跨图搬运或焦点事务；随后由原版地图循环更新最终存活集合。批内重入延至下一帧，换档清空；无排队动作时零行为 |
-| 分区覆盖层裁切 | `MapSurfaceLayout` 按有效格保留积雪、积沙，按最近地图中心分配环境覆盖层。单独提供 `OverlayFootprint` 时仍按尺寸或 `OverlayClipSelector` 选择。 [接口契约](doc/地图模块.md#原版回调绘制契约) |
+| 分区覆盖层裁切 | `MapSurfaceLayout` 按有效格保留积雪、积沙，1.7 下对齐连续地表的雪沙纹理，按最近地图中心分配环境覆盖层。单独提供 `OverlayFootprint` 时仍按尺寸或 `OverlayClipSelector` 选择。 [接口契约](doc/地图模块.md#原版回调绘制契约) |
 | 无 worldtile 地图 | 口袋图创建、注册和公共 sourceMap 宿主服务 |
 | 区域模板与 prefab | 任意区域选择器，Home Area 是其中一种；逐实例 Scribe、地形、基架、屋顶、居住区、各存储区及其筛选与优先级、建顶／拆顶／忽略三区态、除污区、室内温度／真空度和重建回调；克隆时可获取源 Thing ID 与新实例的对应关系 |
 | 整图归档 | 全图选择的原版持久状态层；保留地图身份，支持卸载和恢复，可直接读取和更新归档 XML |

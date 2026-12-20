@@ -5,6 +5,8 @@ using Verse;
 #if RIMWORLD_1_7
 using System.Runtime.InteropServices;
 using Time = UnityEngine.Time;
+using Matrix = UnityEngine.Matrix4x4;
+using NativeMatrix = System.Numerics.Matrix4x4;
 using Waylith.Graphics.Meshes;
 #else
 using UnityEngine;
@@ -27,6 +29,8 @@ namespace RimExodus.Maps
             internal Mesh Source, Output;
 #if RIMWORLD_1_7
             internal long Version;
+            internal Matrix Transform;
+            internal NativeMatrix Compensation;
 #endif
             internal void Release()
             {
@@ -69,7 +73,31 @@ namespace RimExodus.Maps
             return true;
         }
 
+#if RIMWORLD_1_7
+        // Snow samples object XZ directly. All four repeat samplers share a 64-cell period.
+        internal static bool SamePhase(Matrix a, Matrix b)
+            => Math.Abs(a.m03 - b.m03) < .0001f && Math.Abs(a.m23 - b.m23) < .0001f
+            && Math.Abs(a.m00 - b.m00) < .000001f && Math.Abs(a.m02 - b.m02) < .000001f
+            && Math.Abs(a.m20 - b.m20) < .000001f && Math.Abs(a.m22 - b.m22) < .000001f;
+
+        private static Matrix Phase(Matrix m, bool repeat)
+        {
+            if (m.m01 != 0 || m.m21 != 0 || m.m10 != 0 || m.m12 != 0 || m.m11 != 1
+                || Math.Abs(m.m00 - m.m22) > .00001f || Math.Abs(m.m02 + m.m20) > .00001f
+                || Math.Abs(m.m00 * m.m00 + m.m02 * m.m02 - 1f) > .00001f) return Matrix.identity;
+            m.m13 = 0;
+            if (repeat)
+            {
+                m.m03 = (float)Math.IEEERemainder(m.m03, 64);
+                m.m23 = (float)Math.IEEERemainder(m.m23, 64);
+            }
+            return m;
+        }
+
+        internal Mesh Clip(MapRenderPlan plan, SectionLayer layer, Mesh mesh, ref NativeMatrix matrix, bool repeat)
+#else
         internal Mesh Clip(MapRenderPlan plan, SectionLayer layer, Mesh mesh)
+#endif
         {
             if (layer.subMeshes.Count != 1 || mesh == null) return mesh;
             var sm = layer.subMeshes[0];
@@ -83,10 +111,22 @@ namespace RimExodus.Maps
             if (!blocks.TryGetValue(key, out var block))
                 blocks.Add(key, block = new Block { Cells = SelectCells(rect, plan.Source, plan.HasTerrain) });
             block.Used = Time.frameCount;
+#if RIMWORLD_1_7
+            var transform = matrix.IsIdentity ? Phase(plan.GroundTransform, repeat) : Matrix.identity;
+            bool bake = !SamePhase(transform, Matrix.identity);
+            if (block.Cells == null && !bake) return mesh;
+#else
             if (block.Cells == null) return mesh;
+#endif
             var copy = layer is SectionLayer_Snow ? block.Snow : block.Sand;
 #if RIMWORLD_1_7
-            if (copy.Source == mesh && copy.Version == mesh.Version) return copy.Output;
+            if (copy.Source == mesh && copy.Version == mesh.Version && SamePhase(copy.Transform, transform))
+            {
+                if (bake && copy.Output != mesh) matrix = copy.Compensation;
+                return copy.Output;
+            }
+            copy.Transform = transform;
+            copy.Compensation = matrix;
             copy.Version = mesh.Version;
 #else
             if (copy.Source == mesh) return copy.Output;
@@ -106,8 +146,24 @@ namespace RimExodus.Maps
             bool narrow = source.IndexFormat == MeshIndexFormat.UInt16;
             for (int i = 0; i < sm.tris.Count; i++)
                 if ((narrow ? small[i] : large[i]) != sm.tris[i]) return copy.Output = mesh;
-            if (block.Cells.Length == 0) return null;
+            if (block.Cells?.Length == 0) return null;
             var data = source.Clone();
+            if (bake && source.Layout.TryGetAttribute(VertexAttributeSemantic.Position, out var pos)
+                && pos.Format == VertexAttributeFormat.Float32 && pos.Dimension == 3)
+            {
+                int step = source.Layout.GetStreamStride(pos.Stream);
+                var stream = data.GetVertexStream(pos.Stream).AsSpan();
+                for (int i = 0; i < data.VertexCount; i++)
+                {
+                    var vertex = MemoryMarshal.Cast<byte, float>(stream.Slice(i * step + pos.OffsetBytes, 12));
+                    float x = vertex[0], z = vertex[2];
+                    vertex[0] = transform.m00 * x + transform.m02 * z + transform.m03;
+                    vertex[2] = transform.m20 * x + transform.m22 * z + transform.m23;
+                }
+                MeshArrays.RecalculateBounds(data);
+                matrix = copy.Compensation = Matrix.ToNumerics(transform.inverse);
+            }
+            if (block.Cells == null) return copy.Output = new Mesh(data) { DebugName = "REF ground" };
             int stride = narrow ? 2 : 4;
             data.SetIndexBufferParams(block.Cells.Length * 24, data.IndexFormat);
             var bytes = data.GetIndexBuffer().AsSpan();

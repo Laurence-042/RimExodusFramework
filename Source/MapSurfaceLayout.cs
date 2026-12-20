@@ -10,7 +10,37 @@ namespace RimExodus.Maps
     {
         private readonly List<(Map map, Matrix4x4 transform, List<Vector2> horizon, List<Vector2> area)> regions = new();
 
-        public void Clear() => regions.Clear();
+#if RIMWORLD_1_7
+        private Matrix4x4 textureFrame = Matrix4x4.identity;
+
+        // Carry the new host's old texture coordinates across focus changes, before culling.
+        private void ChangeHost(IReadOnlyList<MapRenderPlan> plans)
+        {
+            if (plans.Count != 0 && regions.Count != 0)
+            {
+                var host = plans[0];
+                if (regions[0].map == host.Source) return;
+                foreach (var old in regions)
+                    if (old.map == host.Source)
+                    {
+                        textureFrame = textureFrame * old.transform * host.Transform.Inverse;
+                        // A round trip through a rotated host can leave a small inverse residual.
+                        if (MapGroundClipper.SamePhase(textureFrame, Matrix4x4.identity))
+                            textureFrame = Matrix4x4.identity;
+                        return;
+                    }
+            }
+            textureFrame = Matrix4x4.identity;
+        }
+#endif
+
+        public void Clear()
+        {
+            regions.Clear();
+#if RIMWORLD_1_7
+            textureFrame = Matrix4x4.identity;
+#endif
+        }
 
         public void Prepare(IReadOnlyList<MapRenderPlan> plans, Func<Map, IntVec3, bool> hasTerrain)
         {
@@ -20,6 +50,9 @@ namespace RimExodus.Maps
                 rebuild = plans[i].Source != regions[i].map || !plans[i].Transform.Matrix.Equals(regions[i].transform);
             if (rebuild)
             {
+#if RIMWORLD_1_7
+                ChangeHost(plans);
+#endif
                 regions.Clear();
                 var centers = new Vector2[plans.Count];
                 for (int i = 0; i < plans.Count; i++)
@@ -45,7 +78,12 @@ namespace RimExodus.Maps
                 }
             }
             for (int i = 0; i < plans.Count; i++)
+            {
                 plans[i].SetSurface(hasTerrain, regions[i].horizon, regions[i].area);
+#if RIMWORLD_1_7
+                plans[i].GroundTransform = textureFrame * plans[i].Transform.Matrix;
+#endif
+            }
         }
 
         public static List<Vector2> Region(IntVec3 size, IReadOnlyList<Vector2> centers, int index)

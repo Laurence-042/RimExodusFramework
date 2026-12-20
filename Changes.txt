@@ -1,4 +1,8 @@
 未发布 / Unreleased
+- RimWorld 1.7 下，相邻地图的积雪和积沙纹理现在能跨缝对齐，切换到邻图时纹理位置也能保持稳定。
+  On RimWorld 1.7, snow and sand textures now line up across map seams and stay in place when switching to a neighboring map.
+- 感谢 @jessefjxm 在 RimExodus Framework PR #1 和 RimExodus PR #23 中提出的雪面纹理对齐方案。原方案依赖每张地图的固定世界坐标，RimExodus 已不再使用这套坐标，因此未直接合入。框架沿用该思路，根据地图实际显示的位置和朝向统一对齐积雪与积沙。
+  Thanks to @jessefjxm for the snow texture alignment approach in RimExodus Framework PR #1 and RimExodus PR #23. We did not merge the proposals directly because they relied on fixed world coordinates that RimExodus no longer uses. The framework adapts the idea to align both snow and sand using the displayed position and orientation of each map.
 - 改善相邻地图接缝处的光照和战雾显示，减少重叠与断层。
   Improved lighting and fog of war at map seams to reduce overlaps and gaps.
 - 修复相邻地图接缝处部分地面上的积雪和积沙消失的问题。请同步更新 RimExodus。
