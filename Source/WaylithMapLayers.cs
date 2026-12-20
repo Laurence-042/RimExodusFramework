@@ -64,6 +64,8 @@ namespace RimExodus.Maps
             if (command.Material == null || !IsMapColorPass(command.PassId)) return command;
             // Match FinalDrawItem.Reset, which promotes a draw to its shader's grab queue.
             int queue = command.RenderQueueOverride > 0 ? command.RenderQueueOverride : command.Material.RenderQueue;
+            if (plan.Shadows != null && grab == null && plan.Shadows.Route(command, plan))
+                return WithLayer(command, PhaseLayer(plan.BackgroundOrder, 0));
             bool light = MapLighting.DrawingSection || (plan.SkyTint != null
                 && ReferenceEquals(command.Material, plan.SkyTint.engineMaterial));
             int phase = MapLighting.Phase(Math.Max(queue, grab?.Queue ?? 0), lightQueue, light);
@@ -77,7 +79,7 @@ namespace RimExodus.Maps
                 layer, command.Storage);
         }
 
-        private static bool Tagged(int layer) => (layer & unchecked((int)0xFF000000)) == Marker;
+        internal static bool Tagged(int layer) => (layer & unchecked((int)0xFF000000)) == Marker;
         [ThreadStatic] private static bool recording;
         [ThreadStatic] private static int previous;
 

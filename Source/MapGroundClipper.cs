@@ -342,7 +342,12 @@ namespace RimExodus.Maps
             private static void Postfix(SectionLayer_Terrain __instance, Section ___section)
             {
                 if (__instance.GetType() == typeof(SectionLayer_Terrain))
+                {
                     MapRuntime.Current?.Rendering.Ground.Release((___section.map, ___section.botLeft.x, ___section.botLeft.z));
+#if RIMWORLD_1_7
+                    MapRuntime.Current?.Rendering.Shadows.Invalidate(___section);
+#endif
+                }
             }
         }
 #if !RIMWORLD_1_7

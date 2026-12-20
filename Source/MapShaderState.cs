@@ -168,6 +168,8 @@ namespace RimExodus.Maps
             {
                 var plan = MapRenderScope.Current;
                 if (plan == null) return true;
+                // Extra stencil commands already carry their display matrix and final layer.
+                if (plan.Shadows != null && WaylithMapLayers.Tagged(command.Layer)) return true;
                 command = MapRuntime.Current.Rendering.Clip(command, plan);
                 if (command.Mesh == null) return false;
                 command = Freeze(command, plan.Transform.Matrix);

@@ -1,4 +1,6 @@
 未发布 / Unreleased
+- 修复 RimWorld 1.7 中相邻地图重叠时，后方地图的植物和建筑阴影透过前方地面显示的问题。请同步更新 RimExodus。
+  Fixed shadows from plants and buildings showing through the ground of the foreground map where neighboring maps overlap on RimWorld 1.7. Please update RimExodus as well.
 - RimWorld 1.7 下，积雪厚度变化时会尽量复用已有的雪层网格，减少同时显示多张地图时的内存分配。
   On RimWorld 1.7, snow depth changes now reuse existing snow meshes when possible, reducing memory allocations while multiple maps are visible.
 - 修复切换到相邻地图时，部分地面可能突然闪亮一帧的问题。

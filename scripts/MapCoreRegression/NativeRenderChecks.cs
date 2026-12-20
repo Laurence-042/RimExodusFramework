@@ -250,6 +250,7 @@ internal static class NativeRenderChecks
             "Final opaque/transparent/extra/host/foreground draws sort as complete objects even in reversed registration order");
         int Surface(int rank, int queue, bool light = false)
             => WaylithMapLayers.PhaseLayer(rank, MapLighting.Phase(queue, 3100, light));
+        ShadowChecks.Run(Check, map, shader, Item);
         var surfacePlan = new MapRenderPlan(map, Matrix4x4.identity, plan.LocalView,
             new MapRenderOptions { Lighting = MapLightingMode.Continuous, BackgroundOrder = 1 });
         var edge = new Verse.CellRect(17, 34, 2, 3);

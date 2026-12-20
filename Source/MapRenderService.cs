@@ -34,6 +34,7 @@ namespace RimExodus.Maps
         public Vector3 CameraPosition => frameCoordinator.CurrentCameraPosition;
 #if RIMWORLD_1_7
         private readonly Dictionary<Map, MapOverlayClipper> clippers = new Dictionary<Map, MapOverlayClipper>();
+        internal readonly MapShadowPass Shadows = new();
         internal Waylith.Rendering.MeshDrawCommand Clip(in Waylith.Rendering.MeshDrawCommand command, MapRenderPlan plan)
         {
             if (plan.HasTerrain != null && !plan.OverlaysPreclipped && command.Instancing == null
@@ -119,6 +120,10 @@ namespace RimExodus.Maps
             }
             scratch.Clear();
             frameCoordinator.SetPlanAvailability(views.Count != 0);
+#if RIMWORLD_1_7
+            foreach (var plan in views.Values)
+                plan.Shadows = MultipleViews && plan.IsolateShadows && Shadows.Ready() ? Shadows : null;
+#endif
 #if !RIMWORLD_1_7
             OrderedBuffers.BeginFrame(views.Count == 0 ? null : Find.Camera);
             if (views.Count == 0) { ReleaseClear(); return; }
@@ -150,6 +155,7 @@ namespace RimExodus.Maps
             views.Remove(map);
             Ground.Trim(map);
 #if RIMWORLD_1_7
+            Shadows.Forget(map);
             if (clippers.TryGetValue(map, out var clipper)) { clipper.Dispose(); clippers.Remove(map); }
 #endif
         }
@@ -159,6 +165,7 @@ namespace RimExodus.Maps
             frameCoordinator.Clear();
             Ground.Trim(clear: true);
 #if RIMWORLD_1_7
+            Shadows.Clear();
             foreach (var clipper in clippers.Values) clipper.Dispose();
             clippers.Clear();
 #endif
@@ -242,6 +249,11 @@ namespace RimExodus.Maps
                 // MapInterface only calls these draw callbacks on the real focus map. Neighbors need one call.
                 if (__runOriginal && __state != null && __state.IsNeighbor)
                     MapComponentUtility.MapComponentOnDraw(__state.Plan.Source);
+#if RIMWORLD_1_7
+                // Terrain regeneration has finished. The queue sorts the reset before all map content.
+                if (__runOriginal && __state != null && !__state.Plan.Source.Disposed)
+                    __state.Plan.Shadows?.SubmitMasks(__state.Plan);
+#endif
             }
             private static Exception Finalizer(Exception __exception, MapRenderScope __state)
             {

@@ -48,13 +48,38 @@ internal static class RenderViewCompatChecks
         var map2 = (Map)RuntimeHelpers.GetUninitializedObject(typeof(Map));
         var maps = new List<Map> { map0, map2 };
         AccessTools.Field(typeof(Game), "maps").SetValue(game, maps);
-        var rendering = new MapRenderService();
+        var mapRuntime = new MapRuntime(game);
+        game.components = new List<GameComponent> { mapRuntime };
+        var rendering = mapRuntime.Rendering;
+        // Keep both continuous views live across the real BeginFrame calls. An initialized
+        // reset material bypasses GPU shader discovery in this CPU-only fixture.
+        var shader = (Waylith.Rendering.Shader)RuntimeHelpers.GetUninitializedObject(typeof(Waylith.Rendering.Shader));
+        using var resetMaterial = new Waylith.Rendering.Material(shader);
+        AccessTools.Field(typeof(MapShadowPass), "reset").SetValue(rendering.Shadows, resetMaterial);
+        foreach (var map in maps) map.info = new MapInfo { Size = new IntVec3(20, 1, 20) };
+        bool multiple = true;
+        rendering.SetProvider("sky-test", (host, plans) =>
+        {
+            foreach (var map in maps)
+            {
+                if (!multiple && map != host) continue;
+                var plan = new MapRenderPlan(map, Matrix4x4.identity, CellRect.WholeMap(map),
+                    new MapRenderOptions { Lighting = MapLightingMode.Continuous, IsolateSurfaceShadows = true,
+                        BackgroundOrder = map == host ? 0 : 1 });
+                plan.SetSurface((_, _) => true, null, null);
+                plans.Add(plan);
+            }
+        });
         void Begin(int frame, Map focus)
         {
             frameNumber.SetValue(clock, frame);
             game.currentMapIndex = (sbyte)maps.IndexOf(focus);
             rendering.BeginFrame();
             check(rendering.FrameHost == focus, "Sky fixture captures the new frame host");
+            check(rendering.GetView(focus) != null && (rendering.GetView(focus).Shadows != null) == multiple,
+                $"Only multi-map frames enable shadow isolation (frame {frame}, views={rendering.MultipleViews}, focus={rendering.GetView(focus) != null})");
+            if (multiple) check(maps.All(m => rendering.GetView(m).Shadows == rendering.Shadows),
+                "Both sides of each focus switch use the same shadow service");
         }
         try
         {
@@ -79,6 +104,7 @@ internal static class RenderViewCompatChecks
 
             Begin(4, map2);
             check(rendering.HostSky == dusk, "Repeated switch retains the latest published sky");
+            multiple = false;
             Begin(5, map0);
             check(rendering.HostSky == MapLighting.Neutral, "Reading the previous sky never extends its lifetime");
             rendering.HostSky = night;

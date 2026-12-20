@@ -15,6 +15,10 @@ namespace RimExodus.Maps
         /// <summary>Positive back-to-front object rank for a native background view. Zero uses engine ordering.</summary>
         public int BackgroundOrder;
         public MapLightingMode Lighting;
+#if RIMWORLD_1_7
+        /// <summary>Keep shadows inside this continuous surface's map draw group.</summary>
+        public bool IsolateSurfaceShadows;
+#endif
         /// <summary>After sky update, return the dedicated tint material to keep only local light on sections.</summary>
         public Func<Map, Material> SeparateSky;
         public bool DynamicThings = true;
@@ -54,6 +58,10 @@ namespace RimExodus.Maps
         internal Matrix4x4 GroundTransform = Matrix4x4.identity;
         /// <summary>Optional snow diagnostics, shared by the consumer's plans for a measurement window.</summary>
         public SnowMeshProbe SnowProbe;
+        public ShadowMeshProbe ShadowProbe;
+        private readonly bool isolateSurfaceShadows;
+        internal bool IsolateShadows => isolateSurfaceShadows && Lighting == MapLightingMode.Continuous && HasTerrain != null;
+        internal MapShadowPass Shadows;
 #endif
         private IReadOnlyList<Vector2> environmentArea;
         /// <summary>Only while submitting a map-local environment overlay. Restore in a finally block.</summary>
@@ -84,6 +92,9 @@ namespace RimExodus.Maps
             this.options = options ?? new MapRenderOptions();
             BackgroundOrder = this.options.BackgroundOrder;
             Lighting = this.options.Lighting;
+#if RIMWORLD_1_7
+            isolateSurfaceShadows = this.options.IsolateSurfaceShadows;
+#endif
         }
         public bool TryPick(Vector3 point, out IntVec3 cell)
         {
