@@ -1,4 +1,6 @@
 未发布 / Unreleased
+- 修复切换到相邻地图时，部分地面可能突然闪亮一帧的问题。
+  Fixed a brief flash of light on parts of the ground when switching to a neighboring map.
 - RimWorld 1.7 下，相邻地图的积雪和积沙纹理现在能跨缝对齐，切换到邻图时纹理位置也能保持稳定。
   On RimWorld 1.7, snow and sand textures now line up across map seams and stay in place when switching to a neighboring map.
 - 感谢 @jessefjxm 在 RimExodus Framework PR #1 和 RimExodus PR #23 中提出的雪面纹理对齐方案。原方案依赖每张地图的固定世界坐标，RimExodus 已不再使用这套坐标，因此未直接合入。框架沿用该思路，根据地图实际显示的位置和朝向统一对齐积雪与积沙。

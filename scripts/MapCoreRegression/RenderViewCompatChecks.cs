@@ -5,6 +5,7 @@ using HarmonyLib;
 using RimExodus.Maps;
 using UnityEngine;
 using Verse;
+using Waylith.UnityCompat;
 
 internal static class RenderViewCompatChecks
 {
@@ -29,10 +30,71 @@ internal static class RenderViewCompatChecks
         public static bool MeshVisible(Mesh mesh) => true;
     }
 
+    private static void CheckSkyAcrossFocusChanges(Action<bool, string> check)
+    {
+        // Drive the real BeginFrame with a clock and a map list, without starting the engine.
+        var previousGame = Current.Game;
+        var previousRuntime = UnityRuntime.Current;
+        var runtime = (UnityRuntime)RuntimeHelpers.GetUninitializedObject(typeof(UnityRuntime));
+        var clock = new UnityTimeState();
+        AccessTools.Field(typeof(UnityRuntime), "<Time>k__BackingField").SetValue(runtime, clock);
+        var currentRuntime = AccessTools.Property(typeof(UnityRuntime), nameof(UnityRuntime.Current));
+        var frameNumber = AccessTools.Property(typeof(UnityTimeState), nameof(UnityTimeState.FrameCount));
+        var game = (Game)RuntimeHelpers.GetUninitializedObject(typeof(Game));
+        var map0 = (Map)RuntimeHelpers.GetUninitializedObject(typeof(Map));
+        var map2 = (Map)RuntimeHelpers.GetUninitializedObject(typeof(Map));
+        var maps = new List<Map> { map0, map2 };
+        AccessTools.Field(typeof(Game), "maps").SetValue(game, maps);
+        var rendering = new MapRenderService();
+        void Begin(int frame, Map focus)
+        {
+            frameNumber.SetValue(clock, frame);
+            game.currentMapIndex = (sbyte)maps.IndexOf(focus);
+            rendering.BeginFrame();
+            check(rendering.FrameHost == focus, "Sky fixture captures the new frame host");
+        }
+        try
+        {
+            currentRuntime.SetValue(null, runtime);
+            Current.Game = game;
+            var dusk = new Color(.7f, .4f, .3f, 1f);
+            var night = new Color(.1f, .2f, .3f, 1f);
+            Begin(1, map0);
+            check(rendering.HostSky == MapLighting.Neutral, "Cold start has no previous sky");
+            rendering.HostSky = dusk;
+
+            // MapUpdate visits map0 before map2 in both directions, regardless of draw order.
+            Begin(2, map2);
+            check(rendering.HostSky == dusk, "0 -> 2: map0 sees the last valid sky before map2 updates");
+            rendering.HostSky = night;
+            check(rendering.HostSky == night, "0 -> 2: map2 immediately replaces the previous sky");
+
+            Begin(3, map0);
+            check(rendering.HostSky == night, "2 -> 0: switching back also retains the previous sky");
+            rendering.HostSky = dusk;
+            check(rendering.HostSky == dusk, "2 -> 0: map2 sees map0's current sky");
+
+            Begin(4, map2);
+            check(rendering.HostSky == dusk, "Repeated switch retains the latest published sky");
+            Begin(5, map0);
+            check(rendering.HostSky == MapLighting.Neutral, "Reading the previous sky never extends its lifetime");
+            rendering.HostSky = night;
+            rendering.Clear();
+            Begin(6, map2);
+            check(rendering.HostSky == MapLighting.Neutral, "Clearing the renderer drops the previous sky");
+        }
+        finally
+        {
+            Current.Game = previousGame;
+            currentRuntime.SetValue(null, previousRuntime);
+        }
+    }
+
     internal static void Run()
     {
         int checks = 0;
         void Check(bool ok, string message) { checks++; if (!ok) throw new Exception(message); }
+        CheckSkyAcrossFocusChanges(Check);
         var scopeField = AccessTools.Field(typeof(MapRenderScope), "current");
         object oldScope = scopeField.GetValue(null);
         var map = (Map)RuntimeHelpers.GetUninitializedObject(typeof(Map));

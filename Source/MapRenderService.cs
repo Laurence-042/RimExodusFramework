@@ -86,9 +86,9 @@ namespace RimExodus.Maps
             materialCursor = 0;
             UnityClipper.BeginFrame();
 #endif
-            var nextHost = Find.CurrentMap;
-            if (host != nextHost) skyFrame = -1;
-            host = nextHost;
+            // MapUpdate follows map-list order. Neighbors before the new host still need
+            // the previous frame's sky until that host publishes its own.
+            host = Find.CurrentMap;
             frame = Time.frameCount;
             frameCoordinator.BeginFrame(host);
             if (frame % 60 == 0) Ground.Trim();
