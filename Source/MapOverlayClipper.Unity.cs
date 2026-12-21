@@ -16,9 +16,9 @@ namespace RimExodus.Maps
             foreach (var mesh in meshes) Object.Destroy(mesh);
             meshes.Clear(); cursor = 0;
         }
-        internal bool Clip(ref Mesh mesh, Matrix4x4 matrix, ref int submesh, MapRenderPlan plan, bool? selection)
+        internal bool Clip(ref Mesh mesh, Matrix4x4 matrix, ref int submesh, MapRenderPlan plan,
+            IReadOnlyList<Vector2> footprint, bool? selection)
         {
-            var footprint = plan.OverlayFootprint;
             if (selection == false || mesh == null || !mesh.isReadable || footprint == null || footprint.Count < 3
                 || submesh < 0 || submesh >= mesh.subMeshCount || mesh.GetTopology(submesh) != MeshTopology.Triangles
                 || mesh.HasVertexAttribute(VertexAttribute.BlendIndices) || mesh.HasVertexAttribute(VertexAttribute.BlendWeight)) return true;

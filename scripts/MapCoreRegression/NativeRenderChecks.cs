@@ -258,25 +258,20 @@ internal static class NativeRenderChecks
             && MapGroundClipper.SelectCells(edge, map, (_, _) => false).Length == 0
             && MapGroundClipper.SelectCells(edge, map, (_, p) => p.x == 17 ? p.z == 36 : p.z == 34)
                 .SequenceEqual(new[] { 2, 3 }), "Solid cells use the clipped column height and retain exact cell groups");
-        var neighborMap = (Verse.Map)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Verse.Map));
-        neighborMap.info = new Verse.MapInfo { Size = map.Size };
-        var adjacent = new MapRenderPlan(neighborMap, Matrix4x4.Translate(new Vector3(15.5f, 0, 0)), plan.LocalView);
-        var layout = new MapSurfaceLayout();
-        var pair = new[] { surfacePlan, adjacent };
-        layout.Prepare(pair, (_, _) => true);
-        var originalRegion = surfacePlan.HorizonArea;
-        layout.Prepare(pair, (_, _) => true);
-        Check(ReferenceEquals(originalRegion, surfacePlan.HorizonArea) && surfacePlan.OverlayFootprint == null
-            && plan.OverlayFootprint == footprint, "Stable surface leaves terrain alone and preserves legacy clipping");
-        adjacent.ClipEnvironment = (true, null);
+        var sites = new[] { new Vector2(10, 10), new Vector2(25.5f, 10) };
+        var extent = new List<Vector2> { new(-100, -100), new(100, -100), new(100, 100), new(-100, 100) };
+        var horizon = MapSurfaceLayout.Region(extent, sites, 0);
+        var localRegion = MapSurfaceLayout.ClipToMap(horizon, map.Size);
+        surfacePlan.SetSurface((_, _) => true, horizon, localRegion);
+        Check(surfacePlan.FootprintFor(null) == null && plan.FootprintFor(null) == footprint,
+            "Supplying a mask and regions does not select a layer or change legacy clipping");
         surfacePlan.ClipEnvironment = (true, null);
-        Check(Math.Abs(surfacePlan.OverlayFootprint.Max(p => p.x) - 17.75f) < .001f
-            && Math.Abs(adjacent.OverlayFootprint.Min(p => p.x) - 2.25f) < .001f
-            && adjacent.OverlayFootprint.Max(p => p.x) == 20 && adjacent.HorizonArea.Max(p => p.x) > 20,
-            "Fractional environment domains meet at one bisector and only the horizon extends past the map");
-        layout.Prepare(new[] { surfacePlan }, (_, _) => true);
-        Check(surfacePlan.OverlayFootprint.Max(p => p.x) == 20, "Removing a neighbor restores the whole map");
+        Check(Math.Abs(surfacePlan.FootprintFor(null).Max(p => p.x) - 17.75f) < .001f
+            && localRegion.Max(p => p.y) == 20 && horizon.Max(p => p.y) > 20,
+            "The caller can reuse a fractional bisector with different bounds");
         surfacePlan.ClipEnvironment = default;
+        var snowStyle = new MapLayerRenderOptions { ClipToTerrain = true, TexturePeriod = 64 };
+        var sandStyle = new MapLayerRenderOptions { ClipToTerrain = true };
         (Verse.Section, Verse.SectionLayer_Snow, Verse.LayerSubMesh) SnowSectionAt(int x, int z)
         {
             var section = (Verse.Section)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Verse.Section));
@@ -300,8 +295,9 @@ internal static class NativeRenderChecks
         }
         var groundMatrix = System.Numerics.Matrix4x4.Identity;
         int sampled = 0;
-        layout.Prepare(new[] { surfacePlan }, (_, p) => { sampled++; return p.x == 18; });
-        var filtered = ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh, ref groundMatrix, true);
+        bool MiddleColumn(Verse.Map _, Verse.IntVec3 p) { sampled++; return p.x == 18; }
+        surfacePlan.SetSurface(MiddleColumn, null, null);
+        var filtered = ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh, ref groundMatrix, snowStyle);
         Check(filtered != solid.mesh.EngineMesh && filtered.CpuStorage.IndexCount == 72
             && solid.mesh.EngineMesh.CpuStorage.IndexCount == 216 && sampled == 9,
             "Original Solid geometry filters a 3x3 edge section without modifying the source");
@@ -309,11 +305,11 @@ internal static class NativeRenderChecks
         Check(filtered.CpuStorage.GetIndexBuffer().AsSpan().SequenceEqual(
             solid.mesh.EngineMesh.CpuStorage.GetIndexBuffer().AsSpan().Slice(72 * indexWidth, 72 * indexWidth)),
             "Only the middle column's triangle groups survive, in original order");
-        Check(ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh, ref groundMatrix, true) == filtered, "Unchanged ground mesh reused");
+        Check(ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh, ref groundMatrix, snowStyle) == filtered, "Unchanged ground mesh reused");
         solid.Clear(Verse.MeshParts.Colors);
         solid.colors.AddRange(Enumerable.Repeat(new Color32(1, 2, 3, 4), solid.verts.Count));
         solid.FinalizeMesh(Verse.MeshParts.Colors);
-        var recolored = ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh, ref groundMatrix, true);
+        var recolored = ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh, ref groundMatrix, snowStyle);
         Check(recolored != filtered && recolored.CpuStorage.IndexCount == 72 && sampled == 9,
             "Adding a missing color channel changes the layout and rebuilds the copy");
         void SetSnowColors(byte seed)
@@ -336,7 +332,7 @@ internal static class NativeRenderChecks
             var sourceVersion = source.Version;
             var originalBytes = source.CpuStorage.GetVertexStream(0).AsSpan().ToArray();
             var matrix = System.Numerics.Matrix4x4.Identity;
-            var updated = ground.Clip(owner, snow, source, ref matrix, true);
+            var updated = ground.Clip(owner, snow, source, ref matrix, snowStyle);
             Check(updated == cached && updated.CpuStorage == storage && updated.Version == version + 1
                 && matrix == expectedMatrix && storage.Bounds.Equals(bounds)
                 && storage.GetIndexBuffer().AsSpan().SequenceEqual(indices),
@@ -350,19 +346,17 @@ internal static class NativeRenderChecks
             Check(storage.GetVertexStream(0).AsSpan().SequenceEqual(before),
                 "Every color byte comes from the new source and every other byte stays intact");
             matrix = System.Numerics.Matrix4x4.Identity;
-            Check(ground.Clip(owner, snow, source, ref matrix, true) == cached && cached.Version == version + 1
+            Check(ground.Clip(owner, snow, source, ref matrix, snowStyle) == cached && cached.Version == version + 1
                 && matrix == expectedMatrix, "A repeated submission uses the refreshed version without a second upload");
         }
         CheckColorUpdate(surfacePlan, recolored, System.Numerics.Matrix4x4.Identity, 19);
         // Rotate and translate a real Solid mesh. Reuse it when the neighbor becomes host.
         var pose = Matrix4x4.TRS(new Vector3(15.5f, 0, -7.25f), Quaternion.Euler(0, 30, 0), Vector3.one);
         var moved = new MapRenderPlan(map, pose, plan.LocalView) { SnowProbe = snowProbe };
-        var otherHost = new MapRenderPlan(neighborMap, Matrix4x4.identity, plan.LocalView);
-        var otherView = new MapRenderPlan(neighborMap, pose.inverse, plan.LocalView);
-        layout.Clear();
-        layout.Prepare(new[] { otherHost, moved }, (_, p) => p.x == 18);
+        moved.SetSurface(MiddleColumn, null, null);
+        snowStyle.TextureTransform = pose;
         var original = solid.mesh.EngineMesh;
-        var baked = ground.Clip(moved, snow, original, ref groundMatrix, true);
+        var baked = ground.Clip(moved, snow, original, ref groundMatrix, snowStyle);
         string firstWindow = ReadSnowWindow();
         Check(firstWindow.Contains("REFSnowClip: calls=6 ") && firstWindow.Contains("REFSnowClone: calls=3 ")
             && firstWindow.Contains("REFSnowColorUpdate: calls=1 ")
@@ -380,31 +374,74 @@ internal static class NativeRenderChecks
         var reverse = groundMatrix;
         Check(reverse == Matrix4x4.ToNumerics(pose.inverse), "Draw cancels the baked transform before display");
         CheckColorUpdate(moved, baked, reverse, 51);
+        // Use the same 3x3 Solid mesh as vanilla fog. Its XZ are texture coordinates before the draw matrix.
+        var fog = (Verse.SectionLayer_FogOfWar)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Verse.SectionLayer_FogOfWar));
+        fog.subMeshes = new() { solid };
+        var fogDraw = new MeshDrawCommand(original, null, default, System.Numerics.Matrix4x4.Identity, 0, 3, null, 3175, 7);
+        var rendering = new MapRenderService();
+        MapLighting.Layer = fog;
+        try
+        {
+            Check(rendering.Clip(fogDraw, surfacePlan).Mesh == original, "No implicit fog clipping or phase");
+            var fogStyle = new MapLayerRenderOptions { TextureTransform = pose, TexturePeriod = 64 };
+            var otherStyle = new MapLayerRenderOptions { Footprint = localRegion };
+            surfacePlan.LayerOptions = layer => layer == fog ? fogStyle : layer == snow ? otherStyle : null;
+            var whole = rendering.Clip(fogDraw, surfacePlan);
+            Check(whole.Mesh != original && whole.Mesh.CpuStorage.IndexCount == original.CpuStorage.IndexCount
+                && whole.Matrix == reverse && MeshArrays.GetPositions(whole.Mesh.CpuStorage)[0] == firstPoint,
+                "Phase alone keeps every cell and uses the same compensation as snow");
+            MapLighting.Layer = snow;
+            var otherDraw = rendering.Clip(fogDraw, surfacePlan);
+            MapLighting.Layer = fog;
+            Check(otherDraw.Matrix.IsIdentity && otherDraw.Mesh != original && otherDraw.Mesh != whole.Mesh
+                && rendering.Clip(fogDraw, surfacePlan).Mesh == whole.Mesh,
+                "Layer-specific clipping of a shared mesh leaves the first submission alive");
+            fogStyle = new MapLayerRenderOptions { Footprint = localRegion };
+            var cropped = rendering.Clip(fogDraw, surfacePlan);
+            Check(cropped.Mesh != original && cropped.Matrix.IsIdentity
+                && Math.Abs(cropped.Mesh.Bounds.Max.X - 17.75f) < .0001f, "Polygon alone keeps local coordinates");
+            var shift = Matrix4x4.Translate(new Vector3(-15.5f, 0, 0));
+            fogStyle = new MapLayerRenderOptions { Footprint = localRegion, TextureTransform = shift };
+            var result = rendering.Clip(fogDraw, surfacePlan);
+            Check(Math.Abs(result.Mesh.Bounds.Min.X - 1.5f) < .0001f && Math.Abs(result.Mesh.Bounds.Max.X - 2.25f) < .0001f
+                && result.Matrix == Matrix4x4.ToNumerics(shift.inverse) && result.RenderQueueOverride == 3175 && result.Layer == 7
+                && rendering.Clip(fogDraw, surfacePlan).Mesh == result.Mesh && MeshArrays.GetPositions(original.CpuStorage)[0].X == 17,
+                "Clip before baking, preserve the source and reuse the compensated mesh");
+            fogStyle = new MapLayerRenderOptions { Footprint = localRegion, TextureTransform = pose };
+            Check(rendering.Clip(fogDraw, surfacePlan).Matrix == reverse, "Changing only phase invalidates the cached copy");
+            surfacePlan.OverlaysPreclipped = true;
+            Check(rendering.Clip(fogDraw, surfacePlan).Mesh == original, "Preclipped draws opt out");
+        }
+        finally
+        {
+            surfacePlan.OverlaysPreclipped = false;
+            surfacePlan.LayerOptions = null;
+            MapLighting.Layer = null;
+            rendering.Forget(map);
+        }
         var refreshWindow = ReadSnowWindow();
         Check(refreshWindow.Contains("REFSnowColorUpdate: calls=1 ") && refreshWindow.Contains("REFSnowClone: calls=0 ")
             && refreshWindow.Contains("nativeBufferBytes=0"), "A baked snow color update needs no clone");
         for (int pass = 0; pass < 8; pass++)
         {
-            layout.Prepare(new[] { surfacePlan, otherView }, (_, p) => p.x == 18);
             groundMatrix = System.Numerics.Matrix4x4.Identity;
-            Check(ground.Clip(surfacePlan, snow, original, ref groundMatrix, true) == baked && groundMatrix == reverse,
-                $"Focus switch {pass} reuses mesh and matching compensation, {surfacePlan.GroundTransform}, {groundMatrix}");
-            layout.Prepare(new[] { otherHost, moved }, (_, p) => p.x == 18);
+            Check(ground.Clip(surfacePlan, snow, original, ref groundMatrix, snowStyle) == baked && groundMatrix == reverse,
+                $"Explicit texture space remains independent of the view transform on pass {pass}");
         }
-        ground.Trim(map);
-        layout.Prepare(new[] { otherHost, moved }, (_, _) => true);
+        moved.SetSurface((_, _) => true, null, null);
+        sandStyle.TextureTransform = pose;
         var sand = (Verse.SectionLayer_Sand)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Verse.SectionLayer_Sand));
         HarmonyLib.AccessTools.Field(typeof(Verse.SectionLayer), "section").SetValue(sand, snowSection);
         sand.subMeshes = new() { solid };
         groundMatrix = System.Numerics.Matrix4x4.Identity;
-        var full = ground.Clip(moved, sand, original, ref groundMatrix, false);
+        var full = ground.Clip(moved, sand, original, ref groundMatrix, sandStyle);
         Check(full != original && full.CpuStorage.IndexCount == 216 && groundMatrix == reverse,
             "Full sand sections bake without changing topology");
-        layout.Clear();
-        layout.Prepare(new[] { surfacePlan }, (_, _) => true);
+        snowStyle.TextureTransform = Matrix4x4.identity;
+        surfacePlan.SetSurface((_, _) => true, null, null);
         groundMatrix = System.Numerics.Matrix4x4.Identity;
-        Check(ground.Clip(surfacePlan, snow, original, ref groundMatrix, true) == original && groundMatrix.IsIdentity,
-            "Layout clear restores original full-section mesh and matrix");
+        Check(ground.Clip(surfacePlan, snow, original, ref groundMatrix, snowStyle) == original && groundMatrix.IsIdentity,
+            "Identity phase restores original full-section mesh and matrix");
         string reuseWindow = ReadSnowWindow();
         Check(reuseWindow.Contains("REFSnowClip: calls=9 ") && reuseWindow.Contains("REFSnowClone: calls=0 ")
             && reuseWindow.Contains("nativeBufferBytes=0") && reuseWindow.Contains("hits=8 misses=0 hitRate=100.00% bypass=1"),
@@ -413,23 +450,15 @@ internal static class NativeRenderChecks
             "Empty windows do not carry forward cache samples");
         ground.Trim(map);
         var periodic = new MapRenderPlan(map, Matrix4x4.Translate(new Vector3(64, 0, -128)), plan.LocalView);
-        layout.Prepare(new[] { otherHost, periodic }, (_, _) => true);
-        Check(ground.Clip(periodic, snow, original, ref groundMatrix, true) == original && groundMatrix.IsIdentity,
+        periodic.SetSurface((_, _) => true, null, null);
+        snowStyle.TextureTransform = periodic.Transform.Matrix;
+        Check(ground.Clip(periodic, snow, original, ref groundMatrix, snowStyle) == original && groundMatrix.IsIdentity,
             "Whole Snow texture periods need no copy");
-        var third = (Verse.Map)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(Verse.Map));
-        third.info = new Verse.MapInfo { Size = map.Size };
-        var thirdView = new MapRenderPlan(third, Matrix4x4.Translate(new Vector3(0, 0, 20)), plan.LocalView);
-        layout.Prepare(new[] { otherHost, moved, thirdView }, (_, _) => true);
-        var fromMap = new MapRenderPlan(third, pose.inverse * thirdView.Transform.Matrix, plan.LocalView);
-        layout.Prepare(new[] { surfacePlan, otherView, fromMap }, (_, _) => true);
-        Check(MapGroundClipper.SamePhase(thirdView.GroundTransform, fromMap.GroundTransform),
-            "A closed three-map projection preserves the third map's phase");
-        layout.Prepare(new[] { new MapRenderPlan(third, Matrix4x4.identity, plan.LocalView) }, (_, _) => true);
-        layout.Prepare(new[] { surfacePlan }, (_, p) => { sampled++; return p.x == 18; });
-        Check(surfacePlan.GroundTransform == Matrix4x4.identity, "Unrelated host resets the texture frame");
+        snowStyle.TextureTransform = Matrix4x4.identity;
+        surfacePlan.SetSurface(MiddleColumn, null, null);
         ground.Trim(map);
         solid.tris[0] = 9;
-        Check(ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh, ref groundMatrix, true) == solid.mesh.EngineMesh && sampled == 18,
+        Check(ground.Clip(surfacePlan, snow, solid.mesh.EngineMesh, ref groundMatrix, snowStyle) == solid.mesh.EngineMesh && sampled == 18,
             "Map removal expires cell selection and unknown topology passes through");
         ground.Trim(clear: true);
         solid.mesh.EngineMesh.Dispose();
@@ -438,13 +467,12 @@ internal static class NativeRenderChecks
         // Keep the same section size and bounds when changing geometry to exercise the guards.
         (_, snow, solid) = SnowSectionAt(0, 0);
         SetSnowColors(3);
-        layout.Clear();
-        layout.Prepare(new[] { otherHost, moved }, (_, _) => true);
+        snowStyle.TextureTransform = pose;
         var largeSource = solid.mesh.EngineMesh;
         Waylith.Graphics.Meshes.Mesh SubmitSnow()
         {
             var matrix = System.Numerics.Matrix4x4.Identity;
-            return ground.Clip(moved, snow, largeSource, ref matrix, true);
+            return ground.Clip(moved, snow, largeSource, ref matrix, snowStyle);
         }
         var large = SubmitSnow();
         Check(large != largeSource && large.VertexCount == 17 * 17 * 9 && large.IndexCount == 17 * 17 * 24,
@@ -479,7 +507,8 @@ internal static class NativeRenderChecks
         MapLighting.Layer = (Verse.SectionLayer_LightingOverlay)System.Runtime.CompilerServices.RuntimeHelpers
             .GetUninitializedObject(typeof(Verse.SectionLayer_LightingOverlay));
         var lightSection = WaylithMapLayers.OrderPhased(tint, surfacePlan, 3100, null);
-        Check(surfacePlan.OverlayFootprint?.Count == 4, "Lighting opts in even for partial sections");
+        Check(surfacePlan.CurrentLayer == null && surfacePlan.FootprintFor(null) == null,
+            "Lighting order alone does not opt into polygon clipping");
         MapLighting.Layer = null;
         Check(late.Layer == Surface(1, 4300) && late.Instancing == main.Instancing
             && lightSection.Layer == Surface(1, 3100)

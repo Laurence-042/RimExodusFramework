@@ -37,22 +37,22 @@ namespace RimExodus.Maps
         internal readonly MapShadowPass Shadows = new();
         internal Waylith.Rendering.MeshDrawCommand Clip(in Waylith.Rendering.MeshDrawCommand command, MapRenderPlan plan)
         {
-            if (plan.HasTerrain != null && !plan.OverlaysPreclipped && command.Instancing == null
+            var layer = plan.CurrentLayer;
+            if (layer?.ClipToTerrain == true && plan.HasTerrain != null && command.Instancing == null
                 && command.SubmeshIndex == 0 && MapLighting.Solid is SectionLayer solid)
             {
                 var matrix = command.Matrix;
-                var mesh = Ground.Clip(plan, solid, command.Mesh, ref matrix,
-                    command.Material != null && command.Material.Shader == MatBases.Snow.engineMaterial.Shader);
+                var mesh = Ground.Clip(plan, solid, command.Mesh, ref matrix, layer);
                 if (mesh == command.Mesh) return command;
                 if (mesh == null) return default;
                 return new Waylith.Rendering.MeshDrawCommand(mesh, command.Material, command.PropertyRange,
                     matrix, command.SubmeshIndex, command.PassId, command.Instancing,
                     command.RenderQueueOverride, command.Layer, command.Storage);
             }
-            if (plan.OverlayFootprint == null) return command;
+            if (layer == null && plan.FootprintFor(null) == null) return command;
             if (!clippers.TryGetValue(plan.Source, out var clipper))
                 clippers.Add(plan.Source, clipper = new MapOverlayClipper());
-            return clipper.Clip(command, plan);
+            return clipper.Clip(command, plan, layer);
         }
 #endif
 #if !RIMWORLD_1_7

@@ -1,4 +1,6 @@
 未发布 / Unreleased
+- 修复 RimWorld 1.7 中相邻地图的战争迷雾纹理错位、山体接缝处出现阶梯状黑带的问题。感谢 @jessefjxm 报告并提供对比截图。
+  Fixed misaligned fog of war textures between neighboring maps and stair-stepped dark bands along mountain seams on RimWorld 1.7. Thanks to @jessefjxm for the report and comparison screenshots.
 - 修复 RimWorld 1.7 中相邻地图重叠时，后方地图的植物和建筑阴影透过前方地面显示的问题。请同步更新 RimExodus。
   Fixed shadows from plants and buildings showing through the ground of the foreground map where neighboring maps overlap on RimWorld 1.7. Please update RimExodus as well.
 - RimWorld 1.7 下，积雪厚度变化时会尽量复用已有的雪层网格，减少同时显示多张地图时的内存分配。

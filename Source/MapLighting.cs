@@ -51,7 +51,7 @@ namespace RimExodus.Maps
                 Layer = __instance;
                 if (!(__instance is MapDrawLayer_ExteriorLightingOverlay overlay)) return true;
                 var plan = MapRenderScope.Current;
-                if (plan?.HasTerrain != null) return false;
+                if (plan?.SuppressExteriorLighting == true) return false;
                 if (plan?.Lighting != MapLightingMode.Independent
                     || plan.Source.mapDrawer.GetGlobalLayer<MapDrawLayer_ExteriorLightingOverlay>() != overlay) return true;
                 if (MapRenderScope.NeighborActive) return false;

@@ -10,6 +10,21 @@ namespace RimExodus.Maps
 {
     public enum MapLightingMode { Native, Continuous, Independent }
 
+    /// <summary>Explicit processing for one native layer. Keep options and footprints immutable during drawing.</summary>
+    public sealed class MapLayerRenderOptions
+    {
+        /// <summary>Convex polygon in source-local XZ, including small sections.</summary>
+        public IReadOnlyList<Vector2> Footprint;
+        /// <summary>For snow/sand, keep complete cells accepted by the surface predicate instead of polygon clipping.</summary>
+        public bool ClipToTerrain;
+#if RIMWORLD_1_7
+        /// <summary>Object XZ to texture space. Identity preserves the original sampling coordinates.</summary>
+        public Matrix4x4 TextureTransform = Matrix4x4.identity;
+        /// <summary>Optional common repeat distance for both axes. Zero keeps the full translation.</summary>
+        public float TexturePeriod;
+#endif
+    }
+
     public sealed class MapRenderOptions
     {
         /// <summary>Positive back-to-front object rank for a native background view. Zero uses engine ordering.</summary>
@@ -55,7 +70,6 @@ namespace RimExodus.Maps
         public IReadOnlyList<Vector2> HorizonArea { get; private set; }
         internal Func<Map, IntVec3, bool> HasTerrain { get; private set; }
 #if RIMWORLD_1_7
-        internal Matrix4x4 GroundTransform = Matrix4x4.identity;
         /// <summary>Optional snow diagnostics, shared by the consumer's plans for a measurement window.</summary>
         public SnowMeshProbe SnowProbe;
         public ShadowMeshProbe ShadowProbe;
@@ -66,22 +80,27 @@ namespace RimExodus.Maps
         private IReadOnlyList<Vector2> environmentArea;
         /// <summary>Only while submitting a map-local environment overlay. Restore in a finally block.</summary>
         public (bool enabled, Material only) ClipEnvironment;
-        internal void SetSurface(Func<Map, IntVec3, bool> hasTerrain, IReadOnlyList<Vector2> horizon, IReadOnlyList<Vector2> area)
+        /// <summary>Return null for unselected layers. Called only for a known native draw layer.</summary>
+        public Func<MapDrawLayer, MapLayerRenderOptions> LayerOptions;
+        public bool SuppressExteriorLighting;
+        internal MapLayerRenderOptions CurrentLayer => !OverlaysPreclipped && MapLighting.Layer != null
+            ? LayerOptions?.Invoke(MapLighting.Layer) : null;
+
+        /// <summary>Optional cell mask, extended region and explicit ClipEnvironment region. No layer is selected here.</summary>
+        public void SetSurface(Func<Map, IntVec3, bool> hasTerrain, IReadOnlyList<Vector2> horizon, IReadOnlyList<Vector2> area)
         {
             HasTerrain = hasTerrain;
             HorizonArea = horizon;
             environmentArea = area;
         }
-        internal IReadOnlyList<Vector2> OverlayFootprint => OverlaysPreclipped ? null
-            : HasTerrain == null ? options.OverlayFootprint
-            : ClipEnvironment.enabled || MapLighting.DrawingSection || MapLighting.Layer is SectionLayer_FogOfWar
-                ? environmentArea : null;
+        internal IReadOnlyList<Vector2> FootprintFor(MapLayerRenderOptions layer) => OverlaysPreclipped ? null
+            : ClipEnvironment.enabled ? environmentArea
+            : layer != null ? layer.Footprint : options.OverlayFootprint;
         public Material SkyTint { get; private set; }
         internal void PrepareSky() => SkyTint = options.SeparateSky?.Invoke(Source);
-        internal bool? SelectClip(MapDrawCommand command) => HasTerrain != null
+        internal bool? SelectClip(MapDrawCommand command) => ClipEnvironment.enabled
             ? ClipEnvironment.only == null || command.UsesMaterial(ClipEnvironment.only)
-            : options.OverlayClipSelector?.Invoke(command)
-            ?? (Lighting == MapLightingMode.Continuous && MapLighting.DrawingSection ? true : (bool?)null);
+            : options.OverlayClipSelector?.Invoke(command);
         [ThreadStatic] private static MapRenderPlan drawing;
 
         public MapRenderPlan(Map source, Matrix4x4 transform, CellRect displayView, MapRenderOptions options = null)

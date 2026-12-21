@@ -16,18 +16,33 @@ namespace RimExodus.Maps
             internal long Version;
             internal NativeMesh Mesh;
             internal int Used;
+            internal IReadOnlyList<Vector2> Footprint;
+            internal Matrix4x4 Phase;
             internal bool Changed;
+            internal System.Numerics.Matrix4x4 Matrix;
         }
-        private readonly Dictionary<(NativeMesh, int, System.Numerics.Matrix4x4, bool), Entry> entries = new();
-        private readonly List<(NativeMesh, int, System.Numerics.Matrix4x4, bool)> stale = new();
-        private IReadOnlyList<Vector2> footprint;
-        internal MeshDrawCommand Clip(in MeshDrawCommand command, MapRenderPlan plan)
+        private readonly Dictionary<(NativeMesh, int, System.Numerics.Matrix4x4, bool, Verse.MapDrawLayer), Entry> entries = new();
+        private readonly List<(NativeMesh, int, System.Numerics.Matrix4x4, bool, Verse.MapDrawLayer)> stale = new();
+        internal MeshDrawCommand Clip(in MeshDrawCommand command, MapRenderPlan plan, MapLayerRenderOptions options = null)
         {
-            if (plan.OverlayFootprint == null || plan.OverlayFootprint.Count < 3 || command.Mesh == null || command.Instancing != null)
-                return command;
-            var selection = plan.SelectClip(new MapDrawCommand(command));
+            if (plan.OverlaysPreclipped || command.Mesh == null || command.Instancing != null) return command;
+            var footprint = plan.FootprintFor(options);
+            if (footprint != null && footprint.Count < 3) return command;
+            bool? selection = options != null && !plan.ClipEnvironment.enabled ? true : plan.SelectClip(new MapDrawCommand(command));
             if (selection == false) return command;
             bool explicitClip = selection == true;
+            // Only bake a section's own mesh. Other submissions inside the callback may share its material.
+            var phase = options == null ? Matrix4x4.identity : MapGroundClipper.Phase(options);
+            bool bake = !MapGroundClipper.SamePhase(phase, Matrix4x4.identity);
+            if (bake && (!command.Matrix.IsIdentity || command.SubmeshIndex != 0
+                || MapLighting.Layer is not Verse.SectionLayer layer || layer.subMeshes.Count != 1
+                || layer.subMeshes[0].mesh.EngineMesh != command.Mesh || !command.Mesh.IsReadable
+                || command.Mesh.CpuStorage.SubMeshes.Length != 1))
+            {
+                phase = Matrix4x4.identity;
+                bake = false;
+            }
+            if (footprint == null && !bake) return command;
             var bounds = command.Mesh.Bounds;
             if (bounds.IsEmpty) return command;
             // Keep automatic small sections and moving things out of the cache and vertex reads.
@@ -41,19 +56,26 @@ namespace RimExodus.Maps
                 if (!MapOverlayGeometry.HasLargeSpan(Vector3.zero, span, plan.Source.Size.x, plan.Source.Size.z))
                     return command;
             }
-            if (!ReferenceEquals(footprint, plan.OverlayFootprint)) { Dispose(); footprint = plan.OverlayFootprint; }
-            var key = (command.Mesh, command.SubmeshIndex, command.Matrix, explicitClip);
-            if (!entries.TryGetValue(key, out var entry) || entry.Version != command.Mesh.Version)
+            // Two layers can submit the same source mesh with different regions in one frame.
+            var key = (command.Mesh, command.SubmeshIndex, command.Matrix, explicitClip, options == null ? null : MapLighting.Layer);
+            if (!entries.TryGetValue(key, out var entry) || entry.Version != command.Mesh.Version
+                || !ReferenceEquals(entry.Footprint, footprint) || !MapGroundClipper.SamePhase(entry.Phase, phase))
             {
                 entry?.Mesh?.Dispose();
-                entry = new Entry { Version = command.Mesh.Version };
-                entry.Mesh = Build(command, plan, explicitClip, out entry.Changed);
+                entry = new Entry { Version = command.Mesh.Version, Matrix = command.Matrix, Phase = phase, Footprint = footprint };
+                var data = Build(command, plan, footprint, explicitClip, bake, out entry.Changed);
+                if (data != null)
+                {
+                    if (bake) entry.Matrix = MapGroundClipper.BakePhase(data, phase);
+                    else MeshArrays.RecalculateBounds(data);
+                    entry.Mesh = new NativeMesh(data) { DebugName = "REF planar overlay" };
+                }
                 entries[key] = entry;
             }
             entry.Used = Time.frameCount;
             if (!entry.Changed) return command;
             return new MeshDrawCommand(entry.Mesh, command.Material, command.PropertyRange,
-                command.Matrix, 0, command.PassId, command.Instancing, command.RenderQueueOverride, command.Layer, command.Storage);
+                entry.Matrix, 0, command.PassId, command.Instancing, command.RenderQueueOverride, command.Layer, command.Storage);
         }
         internal void Prune()
         {
@@ -65,9 +87,10 @@ namespace RimExodus.Maps
         public void Dispose()
         {
             foreach (var entry in entries.Values) entry.Mesh?.Dispose();
-            entries.Clear(); footprint = null;
+            entries.Clear();
         }
-        private NativeMesh Build(in MeshDrawCommand command, MapRenderPlan plan, bool explicitClip, out bool changed)
+        private static CpuMeshData Build(in MeshDrawCommand command, MapRenderPlan plan,
+            IReadOnlyList<Vector2> footprint, bool explicitClip, bool bake, out bool changed)
         {
             changed = false;
             var source = command.Mesh.CpuStorage;
@@ -92,8 +115,16 @@ namespace RimExodus.Maps
                 min = Vector3.Min(min, point); max = Vector3.Max(max, point);
             }
             if (!MapOverlayGeometry.IsClipCandidate(min, max, plan.Source.Size.x, plan.Source.Size.z, explicitClip)) return null;
+            if (footprint == null)
+            {
+                changed = true;
+                return source.Clone();
+            }
             if (MapOverlayGeometry.TryClassifyBounds(min, max, footprint, out bool inside))
-            { changed = !inside; return null; }
+            {
+                changed = !inside || bake;
+                return inside && bake ? source.Clone() : null;
+            }
             var vertices = new List<(int a, int b, int c, Vector3 weights)>();
             for (int i = sub.IndexStart; i + 2 < sub.IndexStart + sub.IndexCount; i += 3)
             {
@@ -135,9 +166,7 @@ namespace RimExodus.Maps
             for (int i = 0; i < vertices.Count; i++) outputIndices[i] = (uint)i;
             output.SetSubMeshCount(1);
             output.SetSubMesh(0, new SubMesh(0, vertices.Count));
-            // The constructor requests upload immediately; bounds must already be complete.
-            MeshArrays.RecalculateBounds(output);
-            return new NativeMesh(output) { DebugName = "REF clipped planar overlay" };
+            return output;
         }
     }
 }

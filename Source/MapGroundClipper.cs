@@ -21,6 +21,7 @@ namespace RimExodus.Maps
         private sealed class Block
         {
             internal int Used;
+            internal Func<Map, IntVec3, bool> Mask;
             internal int[] Cells;
             internal readonly Copy Snow = new(), Sand = new();
         }
@@ -168,27 +169,45 @@ namespace RimExodus.Maps
             return true;
         }
 
-        // Snow samples object XZ directly. All four repeat samplers share a 64-cell period.
         internal static bool SamePhase(Matrix a, Matrix b)
             => Math.Abs(a.m03 - b.m03) < .0001f && Math.Abs(a.m23 - b.m23) < .0001f
             && Math.Abs(a.m00 - b.m00) < .000001f && Math.Abs(a.m02 - b.m02) < .000001f
             && Math.Abs(a.m20 - b.m20) < .000001f && Math.Abs(a.m22 - b.m22) < .000001f;
 
-        private static Matrix Phase(Matrix m, bool repeat)
+        internal static Matrix Phase(MapLayerRenderOptions layer)
         {
+            var m = layer.TextureTransform;
             if (m.m01 != 0 || m.m21 != 0 || m.m10 != 0 || m.m12 != 0 || m.m11 != 1
                 || Math.Abs(m.m00 - m.m22) > .00001f || Math.Abs(m.m02 + m.m20) > .00001f
                 || Math.Abs(m.m00 * m.m00 + m.m02 * m.m02 - 1f) > .00001f) return Matrix.identity;
             m.m13 = 0;
-            if (repeat)
+            if (layer.TexturePeriod > 0 && !float.IsInfinity(layer.TexturePeriod))
             {
-                m.m03 = (float)Math.IEEERemainder(m.m03, 64);
-                m.m23 = (float)Math.IEEERemainder(m.m23, 64);
+                m.m03 = (float)Math.IEEERemainder(m.m03, layer.TexturePeriod);
+                m.m23 = (float)Math.IEEERemainder(m.m23, layer.TexturePeriod);
             }
             return m;
         }
 
-        internal Mesh Clip(MapRenderPlan plan, SectionLayer layer, Mesh mesh, ref NativeMatrix matrix, bool repeat)
+        // Only modify REF-owned data. The shader reads object XZ before the draw matrix.
+        internal static NativeMatrix BakePhase(CpuMeshData data, Matrix transform)
+        {
+            if (!data.Layout.TryGetAttribute(VertexAttributeSemantic.Position, out var pos)
+                || pos.Format != VertexAttributeFormat.Float32 || pos.Dimension != 3) return NativeMatrix.Identity;
+            int step = data.Layout.GetStreamStride(pos.Stream);
+            var stream = data.GetVertexStream(pos.Stream).AsSpan();
+            for (int i = 0; i < data.VertexCount; i++)
+            {
+                var vertex = MemoryMarshal.Cast<byte, float>(stream.Slice(i * step + pos.OffsetBytes, 12));
+                float x = vertex[0], z = vertex[2];
+                vertex[0] = transform.m00 * x + transform.m02 * z + transform.m03;
+                vertex[2] = transform.m20 * x + transform.m22 * z + transform.m23;
+            }
+            MeshArrays.RecalculateBounds(data);
+            return Matrix.ToNumerics(transform.inverse);
+        }
+
+        internal Mesh Clip(MapRenderPlan plan, SectionLayer layer, Mesh mesh, ref NativeMatrix matrix, MapLayerRenderOptions options)
 #else
         internal Mesh Clip(MapRenderPlan plan, SectionLayer layer, Mesh mesh)
 #endif
@@ -206,11 +225,14 @@ namespace RimExodus.Maps
 #endif
             var rect = layer.GetBoundaryRect();
             var key = (plan.Source, rect.minX, rect.minZ);
-            if (!blocks.TryGetValue(key, out var block))
-                blocks.Add(key, block = new Block { Cells = SelectCells(rect, plan.Source, plan.HasTerrain) });
+            if (!blocks.TryGetValue(key, out var block) || block.Mask != plan.HasTerrain)
+            {
+                if (block != null) Release(key);
+                blocks.Add(key, block = new Block { Mask = plan.HasTerrain, Cells = SelectCells(rect, plan.Source, plan.HasTerrain) });
+            }
             block.Used = Time.frameCount;
 #if RIMWORLD_1_7
-            var transform = matrix.IsIdentity ? Phase(plan.GroundTransform, repeat) : Matrix.identity;
+            var transform = matrix.IsIdentity ? Phase(options) : Matrix.identity;
             bool bake = !SamePhase(transform, Matrix.identity);
             if (block.Cells == null && !bake) return mesh;
 #else
@@ -268,21 +290,7 @@ namespace RimExodus.Maps
                 copy.SubBounds = source.SubMeshes[0].Bounds;
             }
             var data = probe == null ? source.Clone() : probe.Clone(source);
-            if (bake && source.Layout.TryGetAttribute(VertexAttributeSemantic.Position, out var pos)
-                && pos.Format == VertexAttributeFormat.Float32 && pos.Dimension == 3)
-            {
-                int step = source.Layout.GetStreamStride(pos.Stream);
-                var stream = data.GetVertexStream(pos.Stream).AsSpan();
-                for (int i = 0; i < data.VertexCount; i++)
-                {
-                    var vertex = MemoryMarshal.Cast<byte, float>(stream.Slice(i * step + pos.OffsetBytes, 12));
-                    float x = vertex[0], z = vertex[2];
-                    vertex[0] = transform.m00 * x + transform.m02 * z + transform.m03;
-                    vertex[2] = transform.m20 * x + transform.m22 * z + transform.m23;
-                }
-                MeshArrays.RecalculateBounds(data);
-                matrix = copy.Compensation = Matrix.ToNumerics(transform.inverse);
-            }
+            if (bake) matrix = copy.Compensation = BakePhase(data, transform);
             if (block.Cells == null) return copy.Output = new Mesh(data) { DebugName = "REF ground" };
             int stride = narrow ? 2 : 4;
             data.SetIndexBufferParams(block.Cells.Length * 24, data.IndexFormat);
