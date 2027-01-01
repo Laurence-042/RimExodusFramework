@@ -285,10 +285,17 @@ namespace RimExodus.Maps
         internal static bool Active => current != null;
         internal static MapRenderPlan Current => current?.Plan;
         internal static bool NeighborActive => current?.IsNeighbor == true;
+#if RIMWORLD_1_7
+        internal static MapShaderState.FreezeCache CurrentFreezeCache =>
+            current == null ? null : current.freezeCache ?? (current.freezeCache = new MapShaderState.FreezeCache());
+#endif
         internal readonly MapRenderPlan Plan;
         internal readonly bool IsNeighbor;
         private readonly Color lightColor;
         private readonly MapShaderState shaders;
+#if RIMWORLD_1_7
+        private MapShaderState.FreezeCache freezeCache;
+#endif
         private bool disposed;
         internal MapRenderScope(MapRenderPlan plan)
         {
@@ -314,7 +321,14 @@ namespace RimExodus.Maps
             finally
             {
                 try { if (IsNeighbor) MatBases.LightOverlay.color = lightColor; }
-                finally { current = null; }
+                finally
+                {
+                    current = null;
+#if RIMWORLD_1_7
+                    freezeCache?.Reset();
+                    freezeCache = null;
+#endif
+                }
             }
         }
         [HarmonyPatch(typeof(Find), nameof(Find.CurrentMap), MethodType.Getter)]
