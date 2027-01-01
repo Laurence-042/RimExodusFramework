@@ -123,6 +123,7 @@ namespace RimExodus.Maps
 #if RIMWORLD_1_7
             foreach (var plan in views.Values)
                 plan.Shadows = MultipleViews && plan.IsolateShadows && Shadows.Ready() ? Shadows : null;
+            Shadows.SetPlans(views.Values);
 #endif
 #if !RIMWORLD_1_7
             OrderedBuffers.BeginFrame(views.Count == 0 ? null : Find.Camera);
@@ -156,6 +157,7 @@ namespace RimExodus.Maps
             Ground.Trim(map);
 #if RIMWORLD_1_7
             Shadows.Forget(map);
+            Shadows.SetPlans(views.Values);
             if (clippers.TryGetValue(map, out var clipper)) { clipper.Dispose(); clippers.Remove(map); }
 #endif
         }

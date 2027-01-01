@@ -62,14 +62,20 @@ namespace RimExodus.Maps
         internal static MeshDrawCommand OrderPhased(in MeshDrawCommand command, MapRenderPlan plan, int lightQueue, SceneGrabPoint grab)
         {
             if (command.Material == null || !IsMapColorPass(command.PassId)) return command;
+            var draw = command;
             // Match FinalDrawItem.Reset, which promotes a draw to its shader's grab queue.
-            int queue = command.RenderQueueOverride > 0 ? command.RenderQueueOverride : command.Material.RenderQueue;
-            if (plan.Shadows != null && grab == null && plan.Shadows.Route(command, plan))
-                return WithLayer(command, PhaseLayer(plan.BackgroundOrder, 0));
+            if (plan.Shadows != null && grab == null)
+            {
+                ShadowRoute route = plan.Shadows.Route(ref draw, plan);
+                if (route == ShadowRoute.Drop) return default;
+                if (route == ShadowRoute.Early)
+                    return WithLayer(draw, PhaseLayer(plan.BackgroundOrder, 0));
+            }
+            int queue = draw.RenderQueueOverride > 0 ? draw.RenderQueueOverride : draw.Material.RenderQueue;
             bool light = MapLighting.DrawingSection || (plan.SkyTint != null
-                && ReferenceEquals(command.Material, plan.SkyTint.engineMaterial));
+                && ReferenceEquals(draw.Material, plan.SkyTint.engineMaterial));
             int phase = MapLighting.Phase(Math.Max(queue, grab?.Queue ?? 0), lightQueue, light);
-            return WithLayer(command, PhaseLayer(plan.BackgroundOrder, phase));
+            return WithLayer(draw, PhaseLayer(plan.BackgroundOrder, phase));
         }
 
         private static MeshDrawCommand WithLayer(in MeshDrawCommand command, int layer)
