@@ -174,8 +174,12 @@ namespace RimExodus.Maps
                 if (command.Mesh == null) return false;
                 command = Freeze(command, plan.Transform.Matrix);
                 if (plan.Lighting == MapLightingMode.Continuous && MapRuntime.Current.Rendering.MultipleViews)
+                {
                     command = WaylithMapLayers.OrderPhased(command, plan,
                         Verse.MatBases.LightOverlay.renderQueue, command.Material?.Shader.SceneGrab);
+                    // A terrain mask fully covered by other visible plans is dropped.
+                    if (command.Mesh == null) return false;
+                }
                 else if (plan.BackgroundOrder > 0)
                     command = WaylithMapLayers.OrderNative(command, plan.BackgroundOrder);
                 return true;
