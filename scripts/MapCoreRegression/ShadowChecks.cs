@@ -4,6 +4,7 @@ using System.Xml.Linq;
 using HarmonyLib;
 using RimExodus.Maps;
 using Verse;
+using Waylith.Graphics.Meshes;
 using Waylith.Rendering;
 using Matrix = UnityEngine.Matrix4x4;
 using Point = System.Numerics.Vector3;
@@ -146,5 +147,106 @@ internal static class ShadowChecks
         service.Forget(map);
         check(Submit()[0].Mesh != changed && samples == 818, "Map removal drops shadow geometry");
         service.Clear();
+
+        // Multi-view isolation: guards and terrain masks must leave other visible plans' real
+        // terrain stencil-free, so phase-2 third-party shadow materials still pass there.
+        var multi = new MapRenderService();
+        var multiPass = multi.Shadows;
+        var multiReset = new Material(shader);
+        using var multiMask = new Material(shader);
+        AccessTools.Field(typeof(MapShadowPass), "reset").SetValue(multiPass, multiReset);
+        AccessTools.Field(typeof(MapShadowPass), "mask").SetValue(multiPass, multiMask);
+        var hostMap = (Verse.Map)RuntimeHelpers.GetUninitializedObject(typeof(Verse.Map));
+        hostMap.info = new Verse.MapInfo { Size = new Verse.IntVec3(20, 1, 20) };
+        var neighborMap = (Verse.Map)RuntimeHelpers.GetUninitializedObject(typeof(Verse.Map));
+        neighborMap.info = new Verse.MapInfo { Size = new Verse.IntVec3(20, 1, 20) };
+        bool HostTerrain(Map _, IntVec3 p) => p.x >= 0 && p.x < 8 && p.z >= 0 && p.z < 20;
+        bool NeighborTerrain(Map _, IntVec3 p) => p.x >= 0 && p.x < 10 && p.z >= 0 && p.z < 20;
+        var hostPlan = new MapRenderPlan(hostMap, Matrix.identity, CellRect.WholeMap(hostMap),
+            new MapRenderOptions { Lighting = MapLightingMode.Continuous, BackgroundOrder = 0, IsolateSurfaceShadows = true });
+        hostPlan.SetSurface(HostTerrain, null, null);
+        hostPlan.Shadows = multiPass;
+        var neighborPlan = new MapRenderPlan(neighborMap, Matrix.Translate(new UnityEngine.Vector3(15, 0, 0)),
+            CellRect.WholeMap(neighborMap),
+            new MapRenderOptions { Lighting = MapLightingMode.Continuous, BackgroundOrder = 1, IsolateSurfaceShadows = true });
+        neighborPlan.SetSurface(NeighborTerrain, null, null);
+        var multiCaptured = new List<MeshDrawCommand>();
+        MeshDrawCommand[] SubmitMulti(MapRenderPlan target)
+        {
+            multiCaptured.Clear();
+            using (MeshDrawSubmission.BeginCapture(multiCaptured)) multiPass.SubmitMasks(target);
+            return multiCaptured.ToArray();
+        }
+        multiPass.SetPlans(new[] { hostPlan, neighborPlan });
+        var hostMasks = SubmitMulti(hostPlan);
+        var guarded = hostMasks[1].Mesh;
+        check(hostMasks.Length == 2 && hostMasks[0].Material == multiReset && hostMasks[1].Material == multiMask
+            && Coverage(guarded, 20.5f, 5.5f) == 0 && Coverage(guarded, 24.5f, 5.5f) == 0
+            && Coverage(guarded, 25.5f, 5.5f) == 1 && Coverage(guarded, 19.5f, 5.5f) == 0
+            && Coverage(guarded, -1, 6) == 1 && Coverage(guarded, 6, -1) == 1
+            && Coverage(guarded, 26.5f, 5.5f) == 1,
+            "Multi-plan exterior guard leaves another visible plan's real terrain unmasked");
+        check(SubmitMulti(hostPlan)[1].Mesh == guarded, "Guard geometry is reused for the same visible plan set");
+        multiPass.SetPlans(new[] { hostPlan });
+        var unfiltered = SubmitMulti(hostPlan)[1].Mesh;
+        check(unfiltered != guarded && Coverage(unfiltered, 20.5f, 5.5f) == 1,
+            "Removing the other plan restores the full exterior guard");
+        var movedPlan = new MapRenderPlan(neighborMap, Matrix.Translate(new UnityEngine.Vector3(16, 0, 0)),
+            CellRect.WholeMap(neighborMap),
+            new MapRenderOptions { Lighting = MapLightingMode.Continuous, BackgroundOrder = 1, IsolateSurfaceShadows = true });
+        movedPlan.SetSurface(NeighborTerrain, null, null);
+        multiPass.SetPlans(new[] { hostPlan, movedPlan });
+        var movedGuard = SubmitMulti(hostPlan)[1].Mesh;
+        check(movedGuard != unfiltered && Coverage(movedGuard, 25.5f, 5.5f) == 0 && Coverage(movedGuard, 26.5f, 5.5f) == 1,
+            "Guard geometry rebuilds when another visible plan's transform changes");
+        NativeMesh QuadMesh(params (int x, int z)[] cells)
+        {
+            var data = new CpuMeshData();
+            data.SetVertexLayout(new VertexLayout(new[] {
+                new VertexAttribute(VertexAttributeSemantic.Position, VertexAttributeFormat.Float32, 3, 0, 0) }), cells.Length * 4);
+            data.SetIndexBufferParams(cells.Length * 6, MeshIndexFormat.UInt32);
+            var mv = MemoryMarshal.Cast<byte, Point>(data.GetVertexStream(0).AsSpan());
+            var mi = MemoryMarshal.Cast<byte, uint>(data.GetIndexBuffer().AsSpan());
+            int v = 0, i = 0;
+            foreach (var cell in cells)
+            {
+                uint first = (uint)v;
+                mv[v++] = new Point(cell.x, 0.01f, cell.z);
+                mv[v++] = new Point(cell.x, 0.01f, cell.z + 1);
+                mv[v++] = new Point(cell.x + 1, 0.01f, cell.z + 1);
+                mv[v++] = new Point(cell.x + 1, 0.01f, cell.z);
+                mi[i++] = first; mi[i++] = first + 1; mi[i++] = first + 2;
+                mi[i++] = first; mi[i++] = first + 2; mi[i++] = first + 3;
+            }
+            data.SetSubMeshCount(1);
+            data.SetSubMesh(0, new SubMesh(0, i));
+            MeshArrays.RecalculateBounds(data);
+            return new NativeMesh(data) { DebugName = "test terrain mask" };
+        }
+        using var maskMesh = QuadMesh((20, 5), (30, 5));
+        var terrainLayer = (SectionLayer_Terrain)RuntimeHelpers.GetUninitializedObject(typeof(SectionLayer_Terrain));
+        try
+        {
+            MapLighting.Layer = terrainLayer;
+            var numMatrix = Matrix.ToNumerics(Matrix.identity);
+            var terrainDraw = new MeshDrawCommand(maskMesh, multiMask, default, numMatrix, 0, 0, null, 3165);
+            var clippedMask = WaylithMapLayers.OrderPhased(terrainDraw, hostPlan, 3100, null);
+            check(clippedMask.Layer == WaylithMapLayers.PhaseLayer(0, 0) && clippedMask.Mesh != null && clippedMask.Mesh != maskMesh
+                && clippedMask.Material == multiMask && clippedMask.Matrix == numMatrix && clippedMask.RenderQueueOverride == 3165
+                && clippedMask.SubmeshIndex == 0 && clippedMask.Mesh.CpuStorage.SubMeshes[0].IndexCount == 6,
+                "Terrain shadow mask drops only triangles over another visible plan's real terrain");
+            var againMask = WaylithMapLayers.OrderPhased(terrainDraw, hostPlan, 3100, null);
+            check(againMask.Mesh == clippedMask.Mesh, "Filtered terrain shadow mask is reused while the plan set is stable");
+            using var covered = QuadMesh((20, 5));
+            var coveredDraw = new MeshDrawCommand(covered, multiMask, default, numMatrix, 0, 0, null, 3165);
+            check(WaylithMapLayers.OrderPhased(coveredDraw, hostPlan, 3100, null).Mesh == null,
+                "Terrain shadow mask entirely over another plan's terrain is dropped");
+            multiPass.SetPlans(new[] { hostPlan });
+            var nativeAgain = WaylithMapLayers.OrderPhased(terrainDraw, hostPlan, 3100, null);
+            check(nativeAgain.Mesh == maskMesh && nativeAgain.Layer == WaylithMapLayers.PhaseLayer(0, 0),
+                "Single-view terrain shadow masks keep their original mesh and phase");
+        }
+        finally { MapLighting.Layer = null; }
+        multi.Clear();
     }
 }
