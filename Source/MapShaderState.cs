@@ -114,11 +114,104 @@ namespace RimExodus.Maps
             return source;
         }
 
-        internal static MeshDrawCommand Freeze(in MeshDrawCommand command, Matrix4x4 transform)
+        // One reusable merge map per thread. The values are copied into the engine's
+        // frame arena before returning; no reference to this scratch escapes the call.
+        [ThreadStatic] private static Dictionary<int, DrawProperty> scratchValues;
+
+        // A MapRenderScope owns one cache. The key includes material identity/version and
+        // both engine global versions, so any material or shader-global mutation is a
+        // conservative miss. Only the immutable template array is cached: every command
+        // still allocates a fresh range in the current arena, because arena storage can be
+        // cleared, reused and overwritten within its lifetime without changing its reference.
+        internal sealed class FreezeCache
         {
-            if (command.Material == null) return command;
-            var values = new Dictionary<int, DrawProperty>();
-            var layout = command.Material.Shader.MaterialLayout;
+            internal sealed class Entry
+            {
+                internal Waylith.Rendering.Material material;
+                internal MaterialLayout layout;
+                internal int materialVersion;
+                internal long globalVersion;
+                internal long registrationVersion;
+                internal DrawProperty[] template = Array.Empty<DrawProperty>();
+                internal int count;
+            }
+
+            private readonly Dictionary<int, Entry> entries = new Dictionary<int, Entry>();
+            internal int Calls, TemplateBuilds, TemplateHits, EmptyHits, MergeHits;
+
+            internal void Reset()
+            {
+                entries.Clear();
+                Calls = TemplateBuilds = TemplateHits = EmptyHits = MergeHits = 0;
+            }
+
+            internal Entry GetOrAdd(int materialId)
+            {
+                if (!entries.TryGetValue(materialId, out var entry))
+                {
+                    entry = new Entry();
+                    entries.Add(materialId, entry);
+                }
+                return entry;
+            }
+
+            internal static bool IsHit(
+                Entry entry, Waylith.Rendering.Material material, MaterialLayout layout, int materialVersion,
+                long globalVersion, long registrationVersion)
+            {
+                return entry.material == material && entry.layout == layout
+                    && entry.materialVersion == materialVersion
+                    && entry.globalVersion == globalVersion
+                    && entry.registrationVersion == registrationVersion;
+            }
+
+            internal static void Store(
+                Entry entry, Waylith.Rendering.Material material, MaterialLayout layout, int materialVersion,
+                long globalVersion, long registrationVersion, Dictionary<int, DrawProperty> values)
+            {
+                if (entry.template.Length < values.Count)
+                    entry.template = new DrawProperty[Math.Max(values.Count, Math.Max(8, entry.template.Length * 2))];
+                entry.material = material;
+                entry.layout = layout;
+                entry.materialVersion = materialVersion;
+                entry.globalVersion = globalVersion;
+                entry.registrationVersion = registrationVersion;
+                entry.count = values.Count;
+                int index = 0;
+                foreach (var value in values.Values) entry.template[index++] = value;
+            }
+        }
+
+        private static Dictionary<int, DrawProperty> ScratchValues =>
+            scratchValues ?? (scratchValues = new Dictionary<int, DrawProperty>());
+
+        private static DrawPropertyRange WriteValues(Dictionary<int, DrawProperty> values)
+        {
+            var rangeValues = MeshDrawSubmission.ActiveArena.Allocate(values.Count, out var range);
+            int index = 0;
+            foreach (var property in values.Values) rangeValues[index++] = property;
+            return range;
+        }
+
+        private static DrawPropertyRange WriteTemplate(FreezeCache.Entry entry, int count)
+        {
+            var rangeValues = MeshDrawSubmission.ActiveArena.Allocate(count, out var range);
+            entry.template.AsSpan(0, count).CopyTo(rangeValues);
+            return range;
+        }
+
+        private static void SetTemplate(FreezeCache.Entry entry, Dictionary<int, DrawProperty> values)
+        {
+            values.Clear();
+            for (int i = 0; i < entry.count; i++)
+            {
+                var property = entry.template[i];
+                values[property.PropertyId] = property;
+            }
+        }
+
+        private static void BuildGlobals(Dictionary<int, DrawProperty> values, MaterialLayout layout)
+        {
             foreach (var slot in layout.UniformSlots)
             {
                 if (slot.HasAuthoredDefault) continue;
@@ -147,17 +240,72 @@ namespace RimExodus.Maps
                     GlobalShaderState.TryGetTexture(slot.PropertyId, out var tex);
                     values[slot.PropertyId] = DrawProperty.Texture(slot.PropertyId, tex);
                 }
-            foreach (var property in command.Material.PropertiesForReading) values[property.PropertyId] = property;
-            foreach (var property in MeshDrawSubmission.ActiveArena.GetProperties(command.PropertyRange))
-                values[property.PropertyId] = property;
-            var rangeValues = MeshDrawSubmission.ActiveArena.Allocate(values.Count, out var range);
-            int index = 0;
-            foreach (var property in values.Values) rangeValues[index++] = property;
+        }
+
+        private static MeshDrawCommand Finish(
+            in MeshDrawCommand command, Matrix4x4 transform, DrawPropertyRange range)
+        {
             return new MeshDrawCommand(command.Mesh, command.Material, range,
                 Matrix4x4.ToNumerics(transform) * command.Matrix, command.SubmeshIndex, command.PassId,
                 TransformInstances(command.Instancing, transform),
                 command.RenderQueueOverride > 0 ? command.RenderQueueOverride : command.Material.RenderQueue,
                 command.Layer, command.Storage);
+        }
+
+        internal static MeshDrawCommand Freeze(in MeshDrawCommand command, Matrix4x4 transform)
+            => Freeze(in command, transform, null);
+
+        internal static MeshDrawCommand Freeze(in MeshDrawCommand command, Matrix4x4 transform, FreezeCache cache)
+        {
+            if (command.Material == null) return command;
+            Waylith.Rendering.Material material = command.Material;
+            MaterialLayout layout = material.Shader.MaterialLayout;
+            var values = ScratchValues;
+            values.Clear();
+            try
+            {
+                if (cache != null)
+                {
+                    cache.Calls++;
+                    int materialVersion = material.Version;
+                    long globalVersion = GlobalShaderState.Version;
+                    long registrationVersion = GlobalShaderState.RegistrationVersion;
+                    var entry = cache.GetOrAdd(material.Id);
+                    if (FreezeCache.IsHit(entry, material, layout, materialVersion, globalVersion, registrationVersion))
+                    {
+                        cache.TemplateHits++;
+                        if (command.PropertyRange.IsEmpty)
+                        {
+                            cache.EmptyHits++;
+                            return Finish(in command, transform, WriteTemplate(entry, entry.count));
+                        }
+                        cache.MergeHits++;
+                        SetTemplate(entry, values);
+                        foreach (var property in MeshDrawSubmission.ActiveArena.GetProperties(command.PropertyRange))
+                            values[property.PropertyId] = property;
+                        return Finish(in command, transform, WriteValues(values));
+                    }
+                    cache.TemplateBuilds++;
+                    BuildGlobals(values, layout);
+                    foreach (var property in material.PropertiesForReading) values[property.PropertyId] = property;
+                    if (material.Version == materialVersion
+                        && GlobalShaderState.Version == globalVersion
+                        && GlobalShaderState.RegistrationVersion == registrationVersion
+                        && material.Shader.MaterialLayout == layout)
+                    {
+                        FreezeCache.Store(entry, material, layout, materialVersion, globalVersion, registrationVersion, values);
+                    }
+                }
+                else
+                {
+                    BuildGlobals(values, layout);
+                    foreach (var property in material.PropertiesForReading) values[property.PropertyId] = property;
+                }
+                foreach (var property in MeshDrawSubmission.ActiveArena.GetProperties(command.PropertyRange))
+                    values[property.PropertyId] = property;
+                return Finish(in command, transform, WriteValues(values));
+            }
+            finally { values.Clear(); }
         }
         [HarmonyPatch]
         private static class SubmissionPatch
@@ -172,7 +320,7 @@ namespace RimExodus.Maps
                 if (plan.Shadows != null && WaylithMapLayers.Tagged(command.Layer)) return true;
                 command = MapRuntime.Current.Rendering.Clip(command, plan);
                 if (command.Mesh == null) return false;
-                command = Freeze(command, plan.Transform.Matrix);
+                command = Freeze(command, plan.Transform.Matrix, MapRenderScope.CurrentFreezeCache);
                 if (plan.Lighting == MapLightingMode.Continuous && MapRuntime.Current.Rendering.MultipleViews)
                     command = WaylithMapLayers.OrderPhased(command, plan,
                         Verse.MatBases.LightOverlay.renderQueue, command.Material?.Shader.SceneGrab);

@@ -38,6 +38,7 @@ FrameTransitionChecks.Run();
 RenderGateChecks.Run(game);
 DrawCaptureChecks.Run();
 NativeRenderChecks.Run();
+FreezeOptimizationChecks.Run();
 SectionMeshBatchChecks.Run();
 RenderViewCompatChecks.Run();
 SpatialChecks.Run();
